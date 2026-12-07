@@ -1,6 +1,6 @@
 # Durum ve Devam Notu
 
-Son güncelleme: **18 Kasım 2026**
+Son güncelleme: **7 Aralık 2026**
 
 Bu belge "nerede kaldık, sırada ne var" sorusunu cevaplar. Yeni bir
 oturuma başlarken önce buraya bak.
@@ -8,6 +8,31 @@ oturuma başlarken önce buraya bak.
 ---
 
 ## 0. TAM ŞU AN NEREDE KALDIK
+
+> **v1.22.39 — 7 Aralık 2026. İMAJLAR DOCKER HUB'DA, PROVAYA/CANLIYA
+> HENÜZ KURULMADI.** Canlı ve prova v1.22.38'de (`/api/version` ile
+> görüldü). Martech v1.22.24, demo v1.22.23.
+>
+> | Madde | Kimin isteği |
+> |---|---|
+> | Kur yine Truncgil'e geçiyordu: bayatlık eşiği 5 dk → **30 dk**, fiyat bekçisi 3 dk → **10 dk** | Orhan (7 Aralık sabahı bildirdi, 30/10'u seçti) |
+>
+> **Teşhis (yerelden ölçüldü, 7 Aralık 09:00–09:08):** Harem ayakta, bizi
+> reddetmiyor (5 dk'da 451 çerçeve). Ama bir kodu yalnızca fiyatı
+> DEĞİŞİNCE yayınlıyor; dolar durgunken 5 dk boyunca tek USDTRY olayı
+> gelmedi (Harem'in kendi USDTRY damgası 6 dk 09:01:45'te kaldı, EURTRY
+> 09:07:52'de tazelendi; Truncgil 51,0295 / Harem 51,0310). USDTRY yalnızca
+> bağlantı anındaki ilk pakette geliyor. **Açık soru:** kâğıt üstünde 3 dk
+> bekçisi yeniden bağlanıp kuru tazelemeliydi, 5 dk'ya hiç varmamalıydı —
+> canlıda neden vardığı logsuz bilinmiyor (yeniden bağlanamama / Harem IP
+> sınırı şüphesi). Canlı logu bakılacak:
+> `kubectl logs -n tenant-shenzhen deploy/teknikerp-backend --since=3h | grep -iE "harem|\[kur\]" | tail -40`
+>
+> Doğrulama: `harem-bekci-test` (yeni senaryo G — durgun dolar: diğer kodlar
+> akar, USDTRY yalnızca bağlanınca; kur Harem'de kalmalı) ve gerçek Harem'e
+> bağlanan `harem-kur-test` geçti; `tsc` temiz. DB'ye dokunmuyor.
+> Sıra: `update-all-tenants.sh v1.22.39 shenzhen-test` → ekrandan bak →
+> `shenzhen`. Martech hâlâ v1.22.24 (kur düzeltmeleri oraya hiç gitmedi).
 
 > **CANLI v1.22.38 — 18 Kasım 2026. Prova da v1.22.38.** Martech
 > v1.22.24, demo v1.22.23 — dokunulmadı. Kazım her sürümü provada kontrol

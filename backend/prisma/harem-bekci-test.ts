@@ -11,11 +11,14 @@
  *   D. Hat canli, fiyat yok      -> fiyat bekcisi tazeler; Truncgil
  *   E. Truncgil son Harem kurundan cok uzak -> reddedilir, eski Harem kuru
  *      "ESKI" uyarisiyla kalir (bozuk veri fise basilmaz)
+ *   G. Dolar durgun: diger kodlar akar, USDTRY yalnizca baglanti aninda
+ *      gelir (7 Aralik 2026'da gercek Harem'de olculen durum) -> fiyat
+ *      bekcisi tazeler, kur Harem'de KALIR, Truncgil'e gecilmez
  *   F. Sunucu bizi atar ("41")   -> tazelenir
  *
  * Kendi backend'ini ayri portta acar (HAREM_URL sahte sunucuya,
- * HAREM_SURE_CARPANI=0.01: bayatlik 5 dk -> 3 sn). Truncgil GERCEK — internet
- * gerekir.
+ * HAREM_SURE_CARPANI=0.0017: bayatlik 30 dk -> ~3 sn, fiyat bekcisi
+ * 10 dk -> ~1 sn). Truncgil GERCEK — internet gerekir.
  *
  * Calistirma:  cd backend && SADECE=bekci npm test
  */
@@ -38,7 +41,7 @@ function kontrol(baslik: string, kosul: boolean, ayrinti: string) {
 const bekle = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ── Sahte Harem ──────────────────────────────────────────────────────────
-type Kip = 'canli' | 'sessiz' | 'olu' | 'at';
+type Kip = 'canli' | 'sessiz' | 'olu' | 'at' | 'durgun';
 let kip: Kip = 'canli';
 let fiyat = 49.8;
 let baglantiSayisi = 0;
@@ -53,7 +56,9 @@ sahte.on('connection', (ws: WebSocket) => {
         { data: { USDTRY: { satis: fiyat.toFixed(4), tarih: 'sahte' }, EURTRY: { satis: '55.0000' } } },
       ])}`
     );
-  ws.send('0{"sid":"x","upgrades":[],"pingInterval":1000,"pingTimeout":500}');
+  // Kalp atisi suresi (0,7 sn) fiyat bekcisinden (~1 sn) KISA olmali —
+  // canlidaki sira (45 sn < 10 dk); yoksa [B]'de once fiyat bekcisi tetiklenir.
+  ws.send('0{"sid":"x","upgrades":[],"pingInterval":400,"pingTimeout":300}');
   ws.on('message', (ham) => {
     if (ham.toString() !== '40') return;
     if (kip === 'at') {
@@ -61,14 +66,17 @@ sahte.on('connection', (ws: WebSocket) => {
       return;
     }
     ws.send('40{"sid":"y"}');
-    if (kip === 'canli') fiyatGonder();
+    // Gercek Harem baglanti aninda guncel fiyatlarin hepsini yollar
+    if (kip === 'canli' || kip === 'durgun') fiyatGonder();
   });
   const saat = setInterval(() => {
     if (ws.readyState !== ws.OPEN) return clearInterval(saat);
     if (kip === 'olu') return; // hicbir sey gonderme, kapatma da — yari acik hat
     ws.send('2');
     if (kip === 'canli') fiyatGonder();
-  }, 500);
+    // Durgun dolar: yalnizca degisen diger kodlar akar
+    if (kip === 'durgun') ws.send(`42${JSON.stringify(['price_changed', { data: { ALTIN: { satis: '6000.00' } } }])}`);
+  }, 250);
   ws.on('close', () => clearInterval(saat));
 });
 
@@ -90,7 +98,7 @@ async function backendAc() {
       ...process.env,
       PORT: String(API_PORT),
       HAREM_URL: `ws://127.0.0.1:${SAHTE_PORT}/socket.io/?EIO=4&transport=websocket`,
-      HAREM_SURE_CARPANI: '0.01',
+      HAREM_SURE_CARPANI: '0.0017',
       KUR_FARKI: String(FARK),
     },
     shell: process.platform === 'win32',
@@ -199,6 +207,22 @@ async function main() {
   k = await kur();
   kontrol('Truncgil reddedildi, Harem kaldi', k.source.startsWith('Harem') && Math.abs(k.usd - 30.2) < 0.0001, `${k.source} ${k.usd}`);
   kontrol('uyari "ESKİ" diyor', (k.uyari ?? '').includes('ESKİ'), String(k.uyari));
+
+  console.log('\n[G] Dolar durgun: diger kodlar akiyor, USDTRY yalnizca baglanti aninda');
+  kip = 'durgun';
+  fiyat = 49.9;
+  await bekle(1500); // sessiz kipten cikis: bir sonraki baglanti anlik fiyati alir
+  const durgunTazelemeOnce = (await kur()).harem.tazelemeSayisi;
+  await bekle(5000); // bayatlik esiginin (~3 sn) epey otesi
+  k = await kur();
+  kontrol('kaynak Harem kaldi', k.source.startsWith('Harem'), k.source);
+  kontrol('kur durgun fiyat', Math.abs(k.usd - (49.9 + FARK)) < 0.0001, String(k.usd));
+  kontrol('uyari yok', k.uyari === null, String(k.uyari));
+  kontrol(
+    'fiyat bekcisi tazeleyerek kuru yeniledi',
+    k.harem.tazelemeSayisi > durgunTazelemeOnce && (k.harem.sonTazelemeNedeni ?? '').includes('fiyat gelmedi'),
+    `${durgunTazelemeOnce} -> ${k.harem.tazelemeSayisi}, ${k.harem.sonTazelemeNedeni}`
+  );
 
   console.log('\n[F] Sunucu bizi isim alanindan atar ("41")');
   kip = 'at';

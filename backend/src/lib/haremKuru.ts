@@ -31,7 +31,7 @@ const HAREM_URL =
 
 /**
  * YALNIZCA TEST: bayatlik ve fiyat bekcisi surelerini olcekler
- * (harem-bekci-test 0.01 verir: 5 dk -> 3 sn). Canlida tanimli degil.
+ * (harem-bekci-test 0.0017 verir: 30 dk -> ~3 sn). Canlida tanimli degil.
  */
 const SURE_CARPANI = (() => {
   const c = Number.parseFloat(process.env.HAREM_SURE_CARPANI ?? '');
@@ -41,8 +41,15 @@ const SURE_CARPANI = (() => {
 /**
  * Bu sureden eski veri "bayat" sayilir ve uyari olarak disari verilir.
  * Bayat olunca cagiran taraf yedek kaynaga gecer (index.ts cozulmusKur).
+ *
+ * 5 dk -> 30 dk (7 Aralik 2026, Orhan): Harem bir kodu yalnizca fiyati
+ * DEGISINCE yayinlar. Dolar durgunken (7 Aralik sabahi olculdu: 5 dk'da
+ * tek USDTRY olayi yok, diger kodlar akiyor) 5 dk esigi gereksiz yere
+ * Truncgil'e geciriyordu. Dolar/TL sakin gunde saatte binde birin altinda
+ * oynar; 30 dk eski kur +0,20 farkin icinde kalir. Gercek kopukluk yine
+ * hemen yakalanir (kalp atisi bekcisi 45 sn, degismedi).
  */
-const BAYAT_ESIGI_MS = 5 * 60 * 1000 * SURE_CARPANI;
+const BAYAT_ESIGI_MS = 30 * 60 * 1000 * SURE_CARPANI;
 
 /** Yeniden baglanma bekleme sureleri; sonuncusunda kalinir. */
 const BEKLEME_MS = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
@@ -61,7 +68,13 @@ const BEKLEME_MS = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
  */
 const VARSAYILAN_KALP_ATISI_MS = 25_000 + 20_000;
 const EL_SIKISMA_SURESI_MS = 20_000;
-const FIYAT_SESSIZLIK_MS = 3 * 60 * 1000 * SURE_CARPANI;
+/*
+ * 3 dk -> 10 dk (7 Aralik 2026): durgun dolarda 3 dk'da bir yeniden
+ * baglaniliyordu (gunde yuzlerce). Yeni baglantida Harem guncel fiyatlarin
+ * hepsini bastan yollar, yas sifirlanir; 10 dk < 30 dk bayatlik esigi,
+ * yani durgun piyasada kur bayatlamadan tazelenir.
+ */
+const FIYAT_SESSIZLIK_MS = 10 * 60 * 1000 * SURE_CARPANI;
 
 type HaremVerisi = {
   /** USDTRY satis kuru — HAM, fark eklenmemis */
