@@ -2469,8 +2469,13 @@ type CozulmusKur = {
   /** Kullaniciya gosterilecek kaynak yazisi */
   source: string;
   updatedAt: string;
-  /** Harem verisi yok veya bayat — arayuz uyari gostermeli */
+  /** Kur guvenilir degil (eski Harem / TCMB / sabit) — arayuz uyari gostermeli */
   uyari: string | null;
+  /**
+   * Uyari degil, bilgi: neden yedek kaynaktayiz. Truncgil kullanilirken
+   * dolar (uyari null); arayuz yalnizca ustune gelince gosterir.
+   */
+  bilgi: string | null;
 };
 
 function farkEkle(deger: number): number {
@@ -2563,7 +2568,11 @@ async function yedekKur(sonHaremUsd: number | null): Promise<YedekKur | null> {
  * cekelim"; 11 Eylul'deki "son Harem kurunda kal" kararinin yerine):
  *   1. Harem, taze ise.
  *   2. Harem bayat ya da hic yoksa Truncgil (canli yedek). Kaynak yazisi
- *      "Truncgil" der, uyari doludur — gecis gizlenmez.
+ *      "Truncgil" der — gecis gizlenmez. UYARI YOK (v1.22.41, 7 Aralik
+ *      2026, Orhan): Harem'in Cloudflare 522 kopukluklari sik ve bizim
+ *      elimizde degil; Truncgil taze (<30 dk) ve son Harem'den %5 icinde
+ *      olmadan zaten kullanilmiyor, fark binde birin altinda. Sari uyari
+ *      yalnizca 3. ve 4. adimda (gercekten guvenilmez kur).
  *   3. Truncgil de yoksa son bilinen Harem kuru (bayat, uyarili).
  *   4. Hic Harem verisi de yoksa TCMB -> ECB -> sabit.
  * Harem geri gelince bir sonraki istekte kendiliginden ona donulur.
@@ -2579,6 +2588,7 @@ async function cozulmusKur(): Promise<CozulmusKur> {
       source: `Harem${farkYazisi()}`,
       updatedAt: new Date(Date.now() - (harem.yasSn ?? 0) * 1000).toISOString(),
       uyari: null,
+      bilgi: null,
     };
   }
 
@@ -2593,7 +2603,8 @@ async function cozulmusKur(): Promise<CozulmusKur> {
       eur: farkEkle(yedek.eur),
       source: `Truncgil${farkYazisi()}`,
       updatedAt: new Date(yedek.kaynakTarihi).toISOString(),
-      uyari: `${haremNeden}, Truncgil kuru kullanılıyor.`,
+      uyari: null,
+      bilgi: `${haremNeden}, Truncgil kuru kullanılıyor.`,
     };
   }
 
@@ -2604,6 +2615,7 @@ async function cozulmusKur(): Promise<CozulmusKur> {
       source: `Harem${farkYazisi()}`,
       updatedAt: new Date(Date.now() - (harem.yasSn ?? 0) * 1000).toISOString(),
       uyari: `${haremNeden}, yedek kaynak da alınamadı — kur ESKİ.`,
+      bilgi: null,
     };
   }
 
@@ -2615,6 +2627,7 @@ async function cozulmusKur(): Promise<CozulmusKur> {
     source: `${tcmb.source}${farkYazisi()}`,
     updatedAt: tcmb.updatedAt,
     uyari: `${haremNeden}, Truncgil de alınamadı; ${tcmb.source} kuru kullanılıyor.`,
+    bilgi: null,
   };
 }
 
@@ -2666,6 +2679,7 @@ app.get('/api/exchange-rates', async () => {
       source: kur.source,
       updatedAt: kur.updatedAt,
       uyari: kur.uyari,
+      bilgi: kur.bilgi,
       // Teshis icin: "kur gelmiyor" denince ilk bakilacak yer
       harem: {
         bagli: harem.bagli,

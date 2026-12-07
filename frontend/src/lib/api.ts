@@ -41,6 +41,11 @@ export type ExchangeRates = {
    * gizlenmemeli.
    */
   uyari?: string | null;
+  /**
+   * Uyari degil: kur guvenilir ama yedek kaynaktan (Truncgil) geliyor ve
+   * nedeni. Sari gosterilmez; ustune gelince okunur (v1.22.41).
+   */
+  bilgi?: string | null;
 };
 
 /**

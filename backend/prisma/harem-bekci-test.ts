@@ -7,6 +7,7 @@
  *
  *   A. Akis canli                -> kaynak Harem, uyari yok
  *   B. Hat sessizce olur         -> bekci baglantiyi tazeler; kur Truncgil'e gecer
+ *      (v1.22.41: Truncgil'de uyari YOK, gecis `bilgi` alaninda)
  *   C. Akis geri gelir           -> kendiliginden Harem'e donulur
  *   D. Hat canli, fiyat yok      -> fiyat bekcisi tazeler; Truncgil
  *   E. Truncgil son Harem kurundan cok uzak -> reddedilir, eski Harem kuru
@@ -136,6 +137,7 @@ type KurYaniti = {
   usd: number;
   source: string;
   uyari: string | null;
+  bilgi: string | null;
   harem: { bagli: boolean; tazelemeSayisi: number; sonTazelemeNedeni: string | null };
 };
 let token = '';
@@ -183,7 +185,9 @@ async function main() {
   kontrol('yeniden baglandi', baglantiSayisi > oncekiBaglanti, `${oncekiBaglanti} -> ${baglantiSayisi}`);
   kontrol('kaynak Truncgil', k.source.startsWith('Truncgil'), k.source);
   kontrol('kur = Truncgil + fark', Math.abs(k.usd - (tg + FARK)) < 0.05, `${k.usd} ~ ${tg} + ${FARK}`);
-  kontrol('uyari gecisi soyluyor', (k.uyari ?? '').includes('Truncgil kuru kullanılıyor'), String(k.uyari));
+  // v1.22.41: taze ve tutarli Truncgil uyari degil, bilgi (sari gosterilmez)
+  kontrol('Truncgil\'de uyari yok', k.uyari === null, String(k.uyari));
+  kontrol('bilgi gecisi soyluyor', (k.bilgi ?? '').includes('Truncgil kuru kullanılıyor'), String(k.bilgi));
 
   console.log('\n[C] Akis geri gelir');
   kip = 'canli';
@@ -218,6 +222,7 @@ async function main() {
   k = await kur();
   kontrol('Truncgil reddedildi, Harem kaldi', k.source.startsWith('Harem') && Math.abs(k.usd - 30.2) < 0.0001, `${k.source} ${k.usd}`);
   kontrol('uyari "ESKİ" diyor', (k.uyari ?? '').includes('ESKİ'), String(k.uyari));
+  kontrol('eski kurda bilgi degil uyari', k.bilgi === null, String(k.bilgi));
 
   console.log('\n[G] Dolar durgun: diger kodlar akiyor, USDTRY yalnizca baglanti aninda');
   kip = 'durgun';

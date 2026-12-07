@@ -131,7 +131,7 @@ export default function CurrencyConverter() {
             ? 'rounded bg-amber-100 font-semibold text-amber-800'
             : 'text-slate-500'
         }`}
-        title={!loading && rates.uyari ? rates.uyari : undefined}
+        title={!loading ? (rates.uyari ?? rates.bilgi ?? undefined) : undefined}
       >
         {loading
           ? 'Kurlar yükleniyor…'
