@@ -14,6 +14,8 @@
  *   G. Dolar durgun: diger kodlar akar, USDTRY yalnizca baglanti aninda
  *      gelir (7 Aralik 2026'da gercek Harem'de olculen durum) -> fiyat
  *      bekcisi tazeler, kur Harem'de KALIR, Truncgil'e gecilmez
+ *   H. El sikisma 20 sn gecikir (7 Aralik canli sunucuda olculen durum)
+ *      -> yine de baglanilir, kur Harem'e doner (15 sn sinirinda kaliyordu)
  *   F. Sunucu bizi atar ("41")   -> tazelenir
  *
  * Kendi backend'ini ayri portta acar (HAREM_URL sahte sunucuya,
@@ -46,7 +48,16 @@ let kip: Kip = 'canli';
 let fiyat = 49.8;
 let baglantiSayisi = 0;
 
-const sahte = new WebSocketServer({ port: SAHTE_PORT });
+/** [H] icin: el sikisma yanitini bu kadar geciktir (canli sunucuda 11-20 sn olculdu) */
+let elSikismaGecikmesiMs = 0;
+
+const sahte = new WebSocketServer({
+  port: SAHTE_PORT,
+  verifyClient: (_bilgi, onay) => {
+    if (elSikismaGecikmesiMs > 0) setTimeout(() => onay(true), elSikismaGecikmesiMs);
+    else onay(true);
+  },
+});
 sahte.on('connection', (ws: WebSocket) => {
   baglantiSayisi += 1;
   const fiyatGonder = () =>
@@ -223,6 +234,19 @@ async function main() {
     k.harem.tazelemeSayisi > durgunTazelemeOnce && (k.harem.sonTazelemeNedeni ?? '').includes('fiyat gelmedi'),
     `${durgunTazelemeOnce} -> ${k.harem.tazelemeSayisi}, ${k.harem.sonTazelemeNedeni}`
   );
+
+  console.log('\n[H] El sikisma 20 sn gecikiyor (7 Aralik canli olcumu: ilk yanit 11-20 sn)');
+  kip = 'canli';
+  fiyat = 50.2;
+  elSikismaGecikmesiMs = 20_000;
+  const hBaglantiOnce = baglantiSayisi;
+  for (const istemci of sahte.clients) istemci.terminate(); // yeniden baglanmaya zorla
+  await bekle(25_000); // ~1 sn bekleme + 20 sn gecikme + pay
+  k = await kur();
+  kontrol('yavas el sikismaya ragmen baglandi', baglantiSayisi > hBaglantiOnce, `${hBaglantiOnce} -> ${baglantiSayisi}`);
+  kontrol('kaynak Harem', k.source.startsWith('Harem'), k.source);
+  kontrol('kur yeni fiyat', Math.abs(k.usd - (50.2 + FARK)) < 0.0001, String(k.usd));
+  elSikismaGecikmesiMs = 0;
 
   console.log('\n[F] Sunucu bizi isim alanindan atar ("41")');
   kip = 'at';

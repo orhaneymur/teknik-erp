@@ -9,13 +9,28 @@ oturuma başlarken önce buraya bak.
 
 ## 0. TAM ŞU AN NEREDE KALDIK
 
-> **v1.22.39 — 7 Aralık 2026. İMAJLAR DOCKER HUB'DA, PROVAYA/CANLIYA
+> **v1.22.40 — 7 Aralık 2026. İMAJLAR DOCKER HUB'DA, PROVAYA/CANLIYA
 > HENÜZ KURULMADI.** Canlı ve prova v1.22.38'de (`/api/version` ile
-> görüldü). Martech v1.22.24, demo v1.22.23.
+> görüldü). v1.22.39 da Docker Hub'da ama hiç kurulmadı — doğrudan
+> v1.22.40 kurulacak (39'u içerir). Martech v1.22.24, demo v1.22.23.
 >
-> | Madde | Kimin isteği |
-> |---|---|
-> | Kur yine Truncgil'e geçiyordu: bayatlık eşiği 5 dk → **30 dk**, fiyat bekçisi 3 dk → **10 dk** | Orhan (7 Aralık sabahı bildirdi, 30/10'u seçti) |
+> | Sürüm | Madde | Kimin isteği |
+> |---|---|---|
+> | v1.22.39 | Bayatlık eşiği 5 dk → **30 dk**, fiyat bekçisi 3 dk → **10 dk** | Orhan (7 Aralık sabahı bildirdi, 30/10'u seçti) |
+> | v1.22.40 | Harem el sıkışma zaman aşımı 15 sn → **45 sn** (bekçi 20 → 50 sn) | Orhan onayladı; canlı log + ölçümle bulundu |
+>
+> **KÖK SEBEP (canlı log + sunucudan curl, 7 Aralık):** log yalnızca
+> `Opening handshake has timed out` diyordu — canlı Harem'e HİÇ
+> bağlanamıyordu. Sunucudan: `dns=0,04 tcp=0,04 tls=0,12 ilk_bayt=19,8 sn`
+> (bir önceki deneme 11,4 sn); aynı anda başka makineden ilk bayt 0,3–1,3
+> sn. DNS (8.8.8.8) ve ağ temiz; Harem/Cloudflare **bizim IP'ye yavaş
+> yanıt veriyor** (engel değil, yavaşlatma — muhtemelen 29 Ekim'den beri 3
+> dk'da bir yeniden bağlanmamız yüzünden; kanıtlanamadı). 15 sn'de
+> vazgeçildiği için kur sürekli Truncgil'deydi. **Garanti değil:**
+> kurulumdan sonra logda `[harem] baglanti kuruldu` görülmeli; görülmezse
+> Truncgil'i asıl kaynak yapma kararı (Orhan) konuşulacak. 3 saatlik
+> logda yalnızca 4 deneme görünmesi (beklenen ~140) açıklanmadı — pod
+> yeniden başlamış olabilir, `--timestamps` ile bakılmadı.
 >
 > **Teşhis (yerelden ölçüldü, 7 Aralık 09:00–09:08):** Harem ayakta, bizi
 > reddetmiyor (5 dk'da 451 çerçeve). Ama bir kodu yalnızca fiyatı
@@ -28,11 +43,14 @@ oturuma başlarken önce buraya bak.
 > sınırı şüphesi). Canlı logu bakılacak:
 > `kubectl logs -n tenant-shenzhen deploy/teknikerp-backend --since=3h | grep -iE "harem|\[kur\]" | tail -40`
 >
-> Doğrulama: `harem-bekci-test` (yeni senaryo G — durgun dolar: diğer kodlar
-> akar, USDTRY yalnızca bağlanınca; kur Harem'de kalmalı) ve gerçek Harem'e
-> bağlanan `harem-kur-test` geçti; `tsc` temiz. DB'ye dokunmuyor.
-> Sıra: `update-all-tenants.sh v1.22.39 shenzhen-test` → ekrandan bak →
-> `shenzhen`. Martech hâlâ v1.22.24 (kur düzeltmeleri oraya hiç gitmedi).
+> Doğrulama: `harem-bekci-test` — yeni G (durgun dolar: diğer kodlar
+> akar, USDTRY yalnızca bağlanınca; kur Harem'de kalmalı) ve yeni H (el
+> sıkışma 20 sn gecikir; bağlanmalı). H eski 15/20 sn değerleriyle
+> **kalıyor** (Truncgil'de takılı — canlıdaki tablo), yenisiyle geçiyor.
+> Gerçek Harem'e bağlanan `harem-kur-test` geçti; `tsc` temiz. DB'ye
+> dokunmuyor. Sıra: `update-all-tenants.sh v1.22.40 shenzhen-test` → log
+> `grep harem` → `shenzhen`. Martech hâlâ v1.22.24 (kur düzeltmeleri
+> oraya hiç gitmedi; aynı sunucuda, aynı IP — aynı sorunu yaşıyordur).
 
 > **CANLI v1.22.38 — 18 Kasım 2026. Prova da v1.22.38.** Martech
 > v1.22.24, demo v1.22.23 — dokunulmadı. Kazım her sürümü provada kontrol

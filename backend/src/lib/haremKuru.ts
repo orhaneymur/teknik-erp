@@ -67,7 +67,16 @@ const BEKLEME_MS = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000];
  * soket terminate() ile kapatilir -> 'close' -> yeniden baglan.
  */
 const VARSAYILAN_KALP_ATISI_MS = 25_000 + 20_000;
-const EL_SIKISMA_SURESI_MS = 20_000;
+/*
+ * El sikisma 15 sn -> 45 sn (7 Aralik 2026, v1.22.40). Canli sunucudan
+ * Harem'e TCP+TLS 0,1 sn'de kuruluyor ama ilk yanit 11-20 sn gecikiyordu
+ * (curl ilk_bayt=19,8 sn; ayni anda baska makineden 0,3-1,3 sn). Harem/
+ * Cloudflare bizim IP'ye yavas yanit veriyor; 15 sn'de vazgecilince hic
+ * baglanilamiyor, kur surekli Truncgil'de kaliyordu. Bekci suresi zaman
+ * asimindan UZUN olmali, yoksa bekci yari kurulmus baglantiyi keser.
+ */
+const EL_SIKISMA_ZAMAN_ASIMI_MS = 45_000;
+const EL_SIKISMA_SURESI_MS = 50_000;
 /*
  * 3 dk -> 10 dk (7 Aralik 2026): durgun dolarda 3 dk'da bir yeniden
  * baglaniliyordu (gunde yuzlerce). Yeni baglantida Harem guncel fiyatlarin
@@ -193,7 +202,7 @@ function baglan() {
         Origin: 'https://www.haremaltin.com',
         'User-Agent': 'Mozilla/5.0 (compatible; TeknikERP)',
       },
-      handshakeTimeout: 15_000,
+      handshakeTimeout: EL_SIKISMA_ZAMAN_ASIMI_MS,
     });
   } catch (err) {
     console.warn('[harem] soket kurulamadi:', err instanceof Error ? err.message : err);
