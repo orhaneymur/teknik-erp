@@ -40,3 +40,7 @@ backend/prisma/*.db-journal
 # Repo private olduktan sonra bu satir kaldirilabilir.
 docs/isletme-notlari.html
 !k8s/sql/*.sql
+
+# Acik hatalari listeler — depo public oldugu surece commitlenmez
+docs/yol-haritasi-dahili.md
+docs/denetim-dahili.ts.txt

@@ -17,7 +17,7 @@
  *   4. Kur farki cari bakiyeye ne kadar dokunuyor — rakamla gosterilir.
  *
  * Calistirma:
- *   DATABASE_URL=... KUR_FARKI=0.20 npx tsx prisma/harem-kur-test.ts
+ *   DATABASE_URL=... KUR_FARKI=0.10 npx tsx prisma/harem-kur-test.ts
  *
  * Sunucu ayri terminalde ayakta olmali ve AYNI KUR_FARKI ile acilmis
  * olmali; fark sunucu tarafinda uygulanir.
@@ -27,7 +27,7 @@ import { prisma } from '../src/lib/prisma';
 const API = process.env.TEST_API ?? 'http://127.0.0.1:3000';
 const ADMIN_USER = process.env.ADMIN_USERNAME ?? 'admin';
 const ADMIN_PASS = process.env.ADMIN_PASSWORD ?? 'test';
-const FARK = Number.parseFloat(process.env.KUR_FARKI ?? '0.20');
+const FARK = Number.parseFloat(process.env.KUR_FARKI ?? '0.10');
 
 let hata = 0;
 

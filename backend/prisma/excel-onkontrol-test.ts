@@ -8,7 +8,7 @@
  *
  * Kontroller:
  *   1. Id/StokKodu bos, adlar mevcut -> hepsi "yeni acilacak" ve
- *      "adi mevcut" sayilir, ornekler dolu
+ *      "adi mevcut" sayilir (yukleme bunlari ATLAR), ornekler dolu
  *   2. Sistemden indirilmis dosya (Id dolu) -> hepsi "guncellenecek", uyari yok
  *   3. Karisik dosya: 2 mevcut (Id ile), 1 gercekten yeni, 1 adi mevcut
  *   4. Dosya icinde ayni ad iki kez -> dosyaIciMukerrerAd = 1
@@ -73,9 +73,9 @@ async function main() {
       { StokAdi: 'SM-A125 A12 ARKA KAPAK BLACK', Kategori: 'KASA & KAPAK', Satis1: 3, Bakiye: 20 },
     ])
   );
-  kontrol('3 satirin 3u yeni acilacak', k1.yeniAcilacak === 3 && k1.guncellenecek === 0, `yeni=${k1.yeniAcilacak} guncel=${k1.guncellenecek}`);
+  kontrol('3 satirin 3u atlanacak, yeni yok', k1.yeniAcilacak === 0 && k1.guncellenecek === 0, `yeni=${k1.yeniAcilacak} guncel=${k1.guncellenecek}`);
   kontrol('3unun de adi mevcut — UYARI', k1.adiMevcutOlanYeni === 3, `adiMevcut=${k1.adiMevcutOlanYeni}`);
-  kontrol('ornekler dolu', k1.ornekler.length === 3 && k1.ornekler[0] === 'IPH-11 LCD FHD+ (ALKINDUS)', k1.ornekler.join(' · '));
+  kontrol('ornekler dolu', k1.ornekler.length === 3 && k1.ornekler[0].startsWith('IPH-11 LCD FHD+ (ALKINDUS):'), k1.ornekler.join(' · '));
 
   // ── 2. Sistemden indirilmis dosya: Id dolu ─────────────────────────
   console.log('\n[2] Sistemden indirilmis dosya (Id ve StokKodu dolu)');
@@ -103,8 +103,8 @@ async function main() {
       { StokAdi: 'SM-A125 A12 ARKA KAPAK BLACK', Kategori: 'KASA & KAPAK' },
     ])
   );
-  kontrol('2 guncellenecek, 2 yeni, 1 adi mevcut', k3.guncellenecek === 2 && k3.yeniAcilacak === 2 && k3.adiMevcutOlanYeni === 1, `guncel=${k3.guncellenecek} yeni=${k3.yeniAcilacak} adiMevcut=${k3.adiMevcutOlanYeni}`);
-  kontrol('ornek dogru satiri gosteriyor', k3.ornekler.length === 1 && k3.ornekler[0] === 'SM-A125 A12 ARKA KAPAK BLACK', k3.ornekler.join(' · '));
+  kontrol('2 guncellenecek, 1 yeni, 1 adi mevcut', k3.guncellenecek === 2 && k3.yeniAcilacak === 1 && k3.adiMevcutOlanYeni === 1, `guncel=${k3.guncellenecek} yeni=${k3.yeniAcilacak} adiMevcut=${k3.adiMevcutOlanYeni}`);
+  kontrol('ornek dogru satiri gosteriyor', k3.ornekler.length === 1 && k3.ornekler[0].startsWith('SM-A125 A12 ARKA KAPAK BLACK:'), k3.ornekler.join(' · '));
 
   // ── 4. Dosya ici mukerrer ad ───────────────────────────────────────
   console.log('\n[4] Dosyanin icinde ayni ad iki kez');
@@ -117,7 +117,7 @@ async function main() {
     ])
   );
   kontrol('dosyaIciMukerrerAd = 1', k4.dosyaIciMukerrerAd === 1, `mukerrer=${k4.dosyaIciMukerrerAd}`);
-  kontrol('sistemde olmayan adlar uyari vermiyor', k4.adiMevcutOlanYeni === 0, `adiMevcut=${k4.adiMevcutOlanYeni}`);
+  kontrol('dosya icindeki tekrar atlanacak sayiliyor', k4.adiMevcutOlanYeni === 1, `adiMevcut=${k4.adiMevcutOlanYeni}`);
 
   // ── 5. Buyuk/kucuk harf ve bosluk ──────────────────────────────────
   console.log('\n[5] Ad karsilastirmasi harf buyuklugune ve kenar bosluga takilmiyor');
@@ -153,7 +153,7 @@ async function main() {
     body: form,
   });
   const uc = (await ucRes.json()) as { success: boolean; data?: { adiMevcutOlanYeni: number; yeniAcilacak: number } };
-  kontrol('uc calisiyor ve ayni sonucu veriyor', uc.success && uc.data?.adiMevcutOlanYeni === 1 && uc.data?.yeniAcilacak === 1, JSON.stringify(uc.data));
+  kontrol('uc calisiyor ve ayni sonucu veriyor', uc.success && uc.data?.adiMevcutOlanYeni === 1 && uc.data?.yeniAcilacak === 0, JSON.stringify(uc.data));
   kontrol('uc da yazmadi', (await prisma.product.count()) === sayimOnce, `urun=${await prisma.product.count()}`);
 
   console.log(hata === 0 ? '\nHEPSI GECTI' : `\n${hata} KONTROL KALDI`);

@@ -193,10 +193,12 @@ export default function PurchaseCreate({
   /** Fişteki TL karşılığının kuru — bkz. SalesCreate'teki aynı alan */
   const [printTryRate, setPrintTryRate] = useState<number | null>(null);
   /** Kayıt sonrası sunucudan gelen kesin bakiye — fişe basılan değer */
-  const [printBalance, setPrintBalance] = useState<{
-    before: number;
-    after: number;
-  } | null>(null);
+  /**
+   * Fişteki "Önceki bakiye" — kayıtlı fişte SUNUCUDAN gelir (fisBakiyesi).
+   * Böylece fişin içinden, anasayfadan ya da kayıt anında basılan çıktı
+   * aynıdır. Kaydedilmemiş fişte null; müşterinin o anki bakiyesi kullanılır.
+   */
+  const [oncekiBakiye, setOncekiBakiye] = useState<number | null>(null);
 
   /** PDF adı: "<Tedarikçi> - Alış - <fiş no>" (lib/printMode) */
   const pdfDosyaAdi = musteriDosyaAdi(
@@ -268,7 +270,11 @@ export default function PurchaseCreate({
   const receiptCart = useMemo(() => sepetiFisSirasinaDiz(cart), [cart]);
 
   const { rates } = useExchangeRates();
-  const receiptTryRate = printTryRate ?? (rates.usd > 0 ? rates.usd : null);
+  // Kayitli fiste yalnizca KAYITTAKI kur basilir; kur yoksa TL satiri cikmaz.
+  // Sunucudan kur gelmeden (varsayilan 46,39) fise yazilmaz.
+  const receiptTryRate =
+    printTryRate ??
+    (!isEditMode && rates.source !== 'varsayılan' && rates.usd > 0 ? rates.usd : null);
 
   const receiptParty = printParty ?? selectedSupplier;
   const receiptPartyLines = useMemo(
@@ -282,12 +288,11 @@ export default function PurchaseCreate({
    * Kapalı fatura kasadan ödendiği için cariyi değiştirmez.
    */
   const receiptBalance = useMemo(() => {
-    if (printBalance) return printBalance;
     if (!receiptParty || typeof receiptParty.balance !== 'number') return null;
-    const before = receiptParty.balance;
+    const before = oncekiBakiye ?? receiptParty.balance;
     const after = settlementType === 'ACIK' ? roundPrice(before - totalUsd) : before;
     return { before, after };
-  }, [printBalance, receiptParty, settlementType, totalUsd]);
+  }, [oncekiBakiye, receiptParty, settlementType, totalUsd]);
 
   const notify = useCallback(
     (type: 'success' | 'error', message: string) => {
@@ -355,13 +360,20 @@ export default function PurchaseCreate({
     setDisplayInvoiceNo('');
     setSavedNotice('');
     setPrintParty(null);
-    setPrintBalance(null);
+    setOncekiBakiye(null);
     setPrintTryRate(null);
     setOrderNotes('');
     setDueDate('');
     void loadInitData();
   }, [loadInitData]);
 
+
+  // Ref: ust ekran yeniden cizilince bu iki fonksiyonun kimligi degisir;
+  // fisi yeniden yukleyip yazdirmayi / yazilanlari bozmasin
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
+  const onCancelEditRef = useRef(onCancelEdit);
+  onCancelEditRef.current = onCancelEdit;
 
   useEffect(() => {
     // Yalnizca listeden duzenlemeye gelindiginde. Bu ekranda kaydedilen
@@ -385,6 +397,9 @@ export default function PurchaseCreate({
             dueDate: string | null;
             exchangeRate: number;
             createdAt: string;
+            /** Fişteki TL karşılığı için — eski faturalarda boş olabilir */
+            tryRate: number | null;
+            balanceBefore?: number;
             customer: Customer;
             branch: { id: number };
             safe?: { id: number } | null;
@@ -401,14 +416,29 @@ export default function PurchaseCreate({
         const data = invRes.data.data;
 
         if (data.type !== 'ALIS') {
-          notify('error', 'Yalnızca alış faturaları düzenlenebilir.');
-          onCancelEdit?.();
+          notifyRef.current('error', 'Yalnızca alış faturaları düzenlenebilir.');
+          onCancelEditRef.current?.();
           return;
         }
 
+        // Fatura ucu yalnızca kod/ad/bakiye döner; fişteki yetkili, telefon
+        // ve VKN satırları müşteri kartından gelir (satış ekranıyla aynı)
+        let tedarikci: Customer = data.customer;
+        try {
+          const custRes = await axios.get<{ success: boolean; data: Customer }>(
+            `${API_BASE}/api/customers/${data.customer.id}`
+          );
+          if (custRes.data.success) tedarikci = custRes.data.data;
+        } catch {
+          /* fiş yine basılır — yalnızca ek bilgiler eksik kalır */
+        }
+        if (cancelled) return;
+        setPrintTryRate(typeof data.tryRate === 'number' ? data.tryRate : null);
+        setOncekiBakiye(typeof data.balanceBefore === 'number' ? data.balanceBefore : null);
+
         const rate = data.exchangeRate > 0 ? data.exchangeRate : 1;
         setDisplayInvoiceNo(data.invoiceNo);
-        setSelectedSupplier(data.customer);
+        setSelectedSupplier(tedarikci);
         setSupplierSearch(`${data.customer.code} — ${data.customer.name}`);
         setSelectedBranch(data.branch.id);
         if (data.safe?.id) setSelectedSafe(data.safe.id);
@@ -438,8 +468,8 @@ export default function PurchaseCreate({
         );
       } catch {
         if (!cancelled) {
-          notify('error', 'Fatura yüklenemedi.');
-          onCancelEdit?.();
+          notifyRef.current('error', 'Fatura yüklenemedi.');
+          onCancelEditRef.current?.();
         }
       } finally {
         if (!cancelled) setEditLoading(false);
@@ -450,7 +480,7 @@ export default function PurchaseCreate({
     return () => {
       cancelled = true;
     };
-  }, [editInvoiceId, notify, onCancelEdit]);
+  }, [editInvoiceId]);
 
   useEffect(() => {
     loadInitData();
@@ -633,6 +663,7 @@ export default function PurchaseCreate({
         // Duzenlemede eklenen satirlarin id'si ekrana yazilmazsa bir sonraki
         // Kaydet onlari yine "yeni kalem" diye gonderir (17 Eylul 2026 olayi).
         kalemleriSepeteBagla(guncelleme.data?.data?.items);
+        setOncekiBakiye(typeof guncelleme.data?.data?.balanceBefore === 'number' ? guncelleme.data?.data?.balanceBefore : null);
         setSavedNotice(`Fatura güncellendi · ${displayInvoiceNo}`);
         void fetchCustomerBalance(selectedSupplier.id).then((b) => {
           if (b != null) setSelectedSupplier((prev) => (prev ? { ...prev, balance: b } : prev));
@@ -692,16 +723,7 @@ export default function PurchaseCreate({
           typeof response.data.data?.balanceBefore === 'number'
             ? response.data.data.balanceBefore
             : (selectedSupplier?.balance ?? 0);
-        const balanceAfter =
-          typeof response.data.data?.balanceAfter === 'number'
-            ? response.data.data.balanceAfter
-            : settlementType === 'ACIK'
-              ? roundPrice(balanceBefore - totalUsd)
-              : balanceBefore;
-
-        if (settlementType === 'ACIK' || Math.abs(balanceBefore) > 0.0001) {
-          setPrintBalance({ before: balanceBefore, after: balanceAfter });
-        }
+        setOncekiBakiye(balanceBefore);
         // Ekrandaki tedarikci bakiyesi sunucudaki gercek degerle tazelensin
         void fetchCustomerBalance(selectedSupplier.id).then((b) => {
           if (b != null) setSelectedSupplier((prev) => (prev ? { ...prev, balance: b } : prev));
@@ -720,9 +742,8 @@ export default function PurchaseCreate({
           if (afterPurchaseDone) return;
           afterPurchaseDone = true;
           setShouldPrint(false);
+          // Kur ve önceki bakiye kalır: "Fiş Yazdır" aynı çıktıyı versin
           setPrintParty(null);
-          setPrintTryRate(null);
-          setPrintBalance(null);
           onDataChange?.();
           void loadInitData();
         };

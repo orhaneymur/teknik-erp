@@ -263,6 +263,12 @@ export default function SalesReturn({
   const [printParty, setPrintParty] = useState<ReceiptParty | null>(null);
   /** Fişteki TL karşılığının kuru — bkz. SalesCreate'teki aynı alan */
   const [printTryRate, setPrintTryRate] = useState<number | null>(null);
+  /**
+   * Fişteki "Önceki bakiye" — kayıtlı fişte SUNUCUDAN gelir (fisBakiyesi).
+   * Böylece fişin içinden, anasayfadan ya da kayıt anında basılan çıktı
+   * aynıdır. Kaydedilmemiş fişte null; müşterinin o anki bakiyesi kullanılır.
+   */
+  const [oncekiBakiye, setOncekiBakiye] = useState<number | null>(null);
   const [orderNotes, setOrderNotes] = useState('');
 
   const showCosts = useHoldKeyReveal('F8');
@@ -332,7 +338,11 @@ export default function SalesReturn({
   );
 
   const { rates } = useExchangeRates();
-  const receiptTryRate = printTryRate ?? (rates.usd > 0 ? rates.usd : null);
+  // Kayitli fiste yalnizca KAYITTAKI kur basilir; kur yoksa TL satiri cikmaz.
+  // Sunucudan kur gelmeden (varsayilan 46,39) fise yazilmaz.
+  const receiptTryRate =
+    printTryRate ??
+    (!isEditMode && rates.source !== 'varsayılan' && rates.usd > 0 ? rates.usd : null);
 
   const receiptParty = printParty ?? selectedCustomer;
   const receiptPartyLines = useMemo(
@@ -343,10 +353,10 @@ export default function SalesReturn({
   /** İade fişinde önceki/güncel bakiye — Açık faturada cariden düşer, Kapalıda değişmez */
   const receiptBalance = useMemo(() => {
     if (!receiptParty || typeof receiptParty.balance !== 'number') return null;
-    const before = receiptParty.balance;
+    const before = oncekiBakiye ?? receiptParty.balance;
     const after = settlementType === 'ACIK' ? roundPrice(before - totalUsd) : before;
     return { before, after };
-  }, [receiptParty, settlementType, totalUsd]);
+  }, [receiptParty, oncekiBakiye, settlementType, totalUsd]);
 
   /**
    * Fiş/PDF çıktısı HER ZAMAN fiş sırasında (kategori → doğal ad,
@@ -420,6 +430,13 @@ export default function SalesReturn({
     }
   }, [notify, isEditMode]);
 
+  // Ref: ust ekran yeniden cizilince bu iki fonksiyonun kimligi degisir;
+  // fisi yeniden yukleyip yazdirmayi / yazilanlari bozmasin
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
+  const onCancelEditRef = useRef(onCancelEdit);
+  onCancelEditRef.current = onCancelEdit;
+
   useEffect(() => {
     if (!activeInvoiceId || activeInvoiceId <= 0) return;
 
@@ -440,6 +457,7 @@ export default function SalesReturn({
             tryRate: number | null;
             createdAt: string;
             paymentMethod?: string | null;
+            balanceBefore?: number;
             customer: { id: number; code: string; name: string };
             items: Array<{
               id: number;
@@ -463,8 +481,8 @@ export default function SalesReturn({
         const data = invRes.data.data;
 
         if (data.type !== 'IADE') {
-          notify('error', 'Yalnızca iade faturaları düzenlenebilir.');
-          onCancelEdit?.();
+          notifyRef.current('error', 'Yalnızca iade faturaları düzenlenebilir.');
+          onCancelEditRef.current?.();
           return;
         }
 
@@ -489,6 +507,7 @@ export default function SalesReturn({
           /* fiş yine basılır — yalnızca ek bilgiler eksik kalır */
         }
         setPrintTryRate(typeof data.tryRate === 'number' ? data.tryRate : null);
+        setOncekiBakiye(typeof data.balanceBefore === 'number' ? data.balanceBefore : null);
         setEditProcessedBy(data.processedBy ?? '');
         setEditNotes(data.orderNotes ?? '');
         setEditInvoiceDate(data.createdAt.slice(0, 10));
@@ -514,8 +533,8 @@ export default function SalesReturn({
         );
       } catch {
         if (!cancelled) {
-          notify('error', 'İade faturası yüklenemedi.');
-          onCancelEdit?.();
+          notifyRef.current('error', 'İade faturası yüklenemedi.');
+          onCancelEditRef.current?.();
         }
       } finally {
         if (!cancelled) setEditLoading(false);
@@ -526,7 +545,7 @@ export default function SalesReturn({
     return () => {
       cancelled = true;
     };
-  }, [activeInvoiceId, notify, onCancelEdit]);
+  }, [activeInvoiceId]);
 
   useEffect(() => {
     loadInit();
@@ -538,6 +557,7 @@ export default function SalesReturn({
 
   const selectCustomer = useCallback((customer: Customer) => {
     setSavedNotice(null);
+    setOncekiBakiye(null);
     setSelectedCustomer(customer);
     setCustomerSearch(`${customer.code} — ${customer.name}`);
     // Genel müşteri (120) → Kapalı; diğerleri → Açık
@@ -850,6 +870,7 @@ export default function SalesReturn({
     setSavedNotice(null);
     setPrintParty(null);
     setPrintTryRate(null);
+    setOncekiBakiye(null);
     setOrderNotes('');
   }, []);
 
@@ -897,6 +918,7 @@ export default function SalesReturn({
        * 17 Eylul 2026: personel iadeye urun ekleyip kaydettikce onceki
        * eklemeler tekrar yaziliyordu.
        */
+      setOncekiBakiye(typeof guncelleme.data?.data?.balanceBefore === 'number' ? guncelleme.data?.data?.balanceBefore : null);
       const donenKalemler = guncelleme.data?.data?.items;
       if (Array.isArray(donenKalemler) && donenKalemler.length > 0) {
         const liste = donenKalemler as Array<{ id: number; productId: number }>;
@@ -1051,6 +1073,7 @@ export default function SalesReturn({
           ? response.data.data.tryRate
           : null
       );
+      setOncekiBakiye(typeof response.data.data?.balanceBefore === 'number' ? response.data.data?.balanceBefore : null);
       // Ekrandaki musteri bakiyesi sunucudaki gercek degerle tazelensin
       void fetchCustomerBalance(customer.id).then((b) => {
         if (b != null) setSelectedCustomer((prev) => (prev ? { ...prev, balance: b } : prev));
@@ -1070,7 +1093,6 @@ export default function SalesReturn({
         afterReturnDone = true;
         setShouldPrint(false);
         setPrintParty(null);
-        setPrintTryRate(null);
         // Ekran artik bu faturanin duzenleme gorunumune gecer.
         if (typeof olusanId === 'number' && olusanId > 0) {
           setSavedInvoiceId(olusanId);
@@ -1122,20 +1144,24 @@ export default function SalesReturn({
     const editTotalQty = editLines.reduce((sum, line) => sum + line.quantity, 0);
 
     /*
-     * Kayıtlı iade zaten cariye işlendiği için güncel bakiye = müşterinin
-     * şu anki bakiyesi; önceki bakiye bu iade eklenmeden önceki değerdir.
+     * Önceki bakiye sunucudan gelir (bu fişten önceki cari bakiye).
      * (Açık faturada iade cariden DÜŞER, kapalıda cariyi etkilemez.)
      */
     const editAffectsBalance = editPaymentMethod === 'Cari';
     const editReceiptBalance =
       selectedCustomer && typeof selectedCustomer.balance === 'number'
         ? {
-            before: editAffectsBalance
-              ? roundPrice(selectedCustomer.balance + editTotalTl)
-              : selectedCustomer.balance,
-            after: selectedCustomer.balance,
+            before: oncekiBakiye ?? selectedCustomer.balance,
+            after: editAffectsBalance
+              ? roundPrice((oncekiBakiye ?? selectedCustomer.balance) - editTotalTl)
+              : (oncekiBakiye ?? selectedCustomer.balance),
           }
         : null;
+
+    // Yeni iade fişindeki satırla aynı (kayıt anı = sonradan baskı)
+    const editMetaSatiri = `Satış iade · ${
+      editAffectsBalance ? 'Açık Fatura (Cari)' : 'Kapalı Fatura (Kasadan)'
+    }`;
 
     return (
       <div className="space-y-4 print:space-y-0">
@@ -1159,6 +1185,7 @@ export default function SalesReturn({
             [editInvoiceDate, editProcessedBy ? `İşlem: ${editProcessedBy}` : '']
               .filter(Boolean)
               .join(' · '),
+            editMetaSatiri,
           ]}
           notes={editNotes}
           tryRate={receiptTryRate}
@@ -1226,6 +1253,7 @@ export default function SalesReturn({
             [editInvoiceDate, editProcessedBy ? `İşlem: ${editProcessedBy}` : '']
               .filter(Boolean)
               .join(' · '),
+            editMetaSatiri,
           ]}
           notes={editNotes}
           tryRate={receiptTryRate}
@@ -1778,7 +1806,7 @@ export default function SalesReturn({
       <ReceiptPdf
         partyLines={receiptPartyLines}
         title={displayInvoiceNo || 'İade Fişi'}
-        metaLines={[`Satış iade · ${settlementLabel}`]}
+        metaLines={[returnInvoiceDate, `Satış iade · ${settlementLabel}`]}
         notes={orderNotes}
         tryRate={receiptTryRate}
       >
@@ -1835,7 +1863,7 @@ export default function SalesReturn({
       <ReceiptSlip
         partyLines={receiptPartyLines}
         title={displayInvoiceNo || 'İade Fişi'}
-        metaLines={[`Satış iade · ${settlementLabel}`]}
+        metaLines={[returnInvoiceDate, `Satış iade · ${settlementLabel}`]}
         notes={orderNotes}
         tryRate={receiptTryRate}
       >

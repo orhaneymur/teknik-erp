@@ -13,6 +13,7 @@ import {
   exportCustomersExcel,
   exportInvoicesExcel,
   excelOnKontrol,
+  urunAdiAnahtari,
   exportProductsExcel,
   importCustomersExcel,
   importInvoicesExcel,
@@ -855,6 +856,67 @@ async function reconcileInvoiceFinancials(
   }
 }
 
+/**
+ * Fisin basildigi "Önceki bakiye / Güncel bakiye".
+ *
+ * Guncel bakiyeden geriye gidilir: bu fisten SONRAKI cari hareketler
+ * cikarilir. Boylece fis ne zaman, hangi ekrandan basilirsa basilsin ayni
+ * rakami gosterir (11 Aralik 2026: kayit anindaki cikti ile anasayfadan
+ * yeniden baski farkli bakiye yaziyordu). Geriye gidildigi icin acilis
+ * bakiyesi olan musterilerde de dogrudur. Siralama ekstre gibi tarihe gore.
+ */
+async function fisBakiyesi(inv: {
+  id: number;
+  type: string;
+  customerId: number;
+  isPreOrder: boolean;
+  paymentMethod: string;
+  totalAmountTl: number;
+  createdAt: Date;
+}): Promise<{ balanceBefore: number; balanceAfter: number }> {
+  const etki = (f: Pick<typeof inv, 'type' | 'isPreOrder' | 'paymentMethod' | 'totalAmountTl'>) =>
+    f.isPreOrder || f.paymentMethod !== 'Cari'
+      ? 0
+      : f.type === 'SATIS'
+        ? f.totalAmountTl
+        : -f.totalAmountTl;
+
+  const [musteri, sonrakiFisler, sonrakiOdemeler] = await Promise.all([
+    prisma.customer.findUnique({
+      where: { id: inv.customerId },
+      select: { balance: true },
+    }),
+    prisma.invoice.findMany({
+      where: {
+        customerId: inv.customerId,
+        id: { not: inv.id },
+        ...ACTIVE_INVOICE_FILTER,
+        OR: [
+          { createdAt: { gt: inv.createdAt } },
+          { createdAt: inv.createdAt, id: { gt: inv.id } },
+        ],
+      },
+      select: { type: true, isPreOrder: true, paymentMethod: true, totalAmountTl: true },
+    }),
+    prisma.transaction.findMany({
+      where: { customerId: inv.customerId, createdAt: { gt: inv.createdAt } },
+      select: { type: true, amount: true, receiptNo: true, description: true },
+    }),
+  ]);
+
+  let sonra = musteri?.balance ?? 0;
+  for (const f of sonrakiFisler) sonra -= etki(f);
+  for (const o of sonrakiOdemeler) {
+    // Fisin kendi kasa hareketi cariye dokunmaz (ekstredeki ayni olcut)
+    if (!o.receiptNo && /^\d{12}\b/.test(o.description)) continue;
+    sonra -= o.type === 'CIKIS' ? o.amount : -o.amount;
+  }
+  return {
+    balanceBefore: roundMoney(sonra - etki(inv)),
+    balanceAfter: roundMoney(sonra),
+  };
+}
+
 async function getReturnedQtyMap(
   sourceItemIds: number[]
 ): Promise<Map<number, number>> {
@@ -959,7 +1021,11 @@ async function findReturnableInvoiceItem(
       soldAt: item.invoice.createdAt.toISOString(),
       exchangeRate: rate,
       sourceInvoiceItemId: item.id,
-      unitPrice: toFloat(item.unitPrice),
+      // ISKONTO DUSULMUS fiyat: 100 $'lik mali %10 iskontoyla alan 90 $ borclanir,
+      // iadede de 90 $ dusulur. Liste fiyati onerilince bakiye eksiye iniyordu.
+      unitPrice: roundMoney(
+        toFloat(item.unitPrice) * (1 - toFloat(item.discountPercent) / 100)
+      ),
       returnableQty,
       product: item.product,
     };
@@ -2448,15 +2514,15 @@ app.get('/api/auth/me', async (request, reply) => {
  * Deger chart'tan gelir: tenant.kurFarki -> KUR_FARKI ortam degiskeni.
  * Musteri bazinda degistirilebilir, bunun icin surum cikmaz.
  *
- * VARSAYILAN 0.20 — proje karari (11 Eylul 2026): butun musteriler bu
- * farkla calissin. Ortam degiskeni gelmezse de bu rakam uygulanir;
+ * VARSAYILAN 0.10 — Orhan, 12 Aralik 2026 (11 Eylul 2026'daki 0.20
+ * kararinin yerine). Ortam degiskeni gelmezse de bu rakam uygulanir;
  * update-all-tenants.sh `--reuse-values` kullandigi icin yeni chart
  * varsayilanlari her zaman podlara ulasmiyor ve ayarin yolda kaybolmasi
- * sessizce marjsiz calismaya yol acardi.
+ * sessizce eski marja donmeye yol acardi.
  *
  * Marj istemeyen musteri ACIKCA `kurFarki: 0` yazar.
  */
-const VARSAYILAN_KUR_FARKI = 0.2;
+const VARSAYILAN_KUR_FARKI = 0.1;
 
 const KUR_FARKI = (() => {
   const ham = Number.parseFloat(process.env.KUR_FARKI ?? '');
@@ -3109,7 +3175,7 @@ app.get<{ Params: { id: string } }>('/api/sales/invoices/:id', async (request, r
 
   return {
     success: true,
-    data: { ...invoice, items },
+    data: { ...invoice, items, ...(await fisBakiyesi(invoice)) },
     message: 'Invoice detail retrieved successfully.',
   };
 });
@@ -3573,7 +3639,7 @@ app.put<{
 
     return {
       success: true,
-      data: { ...updated, items },
+      data: { ...updated, items, ...(await fisBakiyesi(updated)) },
       message: 'Fatura güncellendi.',
     };
   } catch (error) {
@@ -3806,13 +3872,6 @@ app.post<{
   );
   const totalAmountUsd = totalAmountTl / rate;
 
-  // Fiş üzerinde "Eski bakiye / Güncel bakiye" için — Satış ile aynı standart
-  const supplierBefore = await prisma.customer.findUnique({
-    where: { id: customerId },
-    select: { balance: true },
-  });
-  const balanceBefore = roundMoney(supplierBefore?.balance ?? 0);
-
   // Fis uzerindeki TL karsiligi icin — transaction disinda, bir kez.
   const tryRate = await receiptTryRate();
 
@@ -3943,8 +4002,7 @@ app.post<{
       data: {
         ...invoice,
         customer: updatedSupplier,
-        balanceBefore,
-        balanceAfter: roundMoney(updatedSupplier?.balance ?? balanceBefore),
+        ...(await fisBakiyesi(invoice)),
       },
       message: 'Purchase invoice created successfully.',
     });
@@ -4800,8 +4858,6 @@ app.post<{
     });
   }
 
-  const balanceBefore = roundMoney(customer.balance);
-
   const rate = exchangeRate > 0 ? Number(exchangeRate) : 1;
   const normalizedItems = items.map(normalizeStoreItem);
   const totalAmountTl = roundMoney(
@@ -4958,15 +5014,12 @@ app.post<{
       where: { id: customer.id },
       select: { id: true, code: true, name: true, balance: true },
     });
-    const balanceAfter = roundMoney(updatedCustomer?.balance ?? balanceBefore);
-
     return reply.status(201).send({
       success: true,
       data: {
         ...invoice,
         customer: updatedCustomer ?? customer,
-        balanceBefore,
-        balanceAfter,
+        ...(await fisBakiyesi(invoice)),
       },
       message: 'Invoice created successfully.',
     });
@@ -5079,7 +5132,9 @@ app.post<{
         normalizedItems.push({
           productId: sourceLine.productId,
           quantity: item.quantity,
-          unitPrice: sourceLine.unitPrice,
+          unitPrice: roundMoney(
+            sourceLine.unitPrice * (1 - sourceLine.discountPercent / 100)
+          ),
           isChinaReturn: item.isChinaReturn ?? isDefective ?? false,
           sourceInvoiceItemId: sourceLine.id,
         });
@@ -5366,7 +5421,7 @@ app.post<{
 
     return reply.status(201).send({
       success: true,
-      data: invoice,
+      data: { ...invoice, ...(await fisBakiyesi(invoice)) },
       message: 'Discretionary return recorded successfully.',
     });
   } catch (error) {
@@ -5380,8 +5435,13 @@ app.post<{
   }
 });
 
+/** Ayni anda gelen iki "urun olustur" istegi sirayla islensin (tek pod) */
+let urunOlusturmaSirasi: Promise<unknown> = Promise.resolve();
+
 app.post<{
   Body: {
+    /** Ayni adda urun varken kullanici bilerek "yine de ac" dedi */
+    mukerrerOnay?: boolean;
     sku?: string;
     name: string;
     costPrice: number;
@@ -5444,6 +5504,16 @@ app.post<{
     });
   }
 
+  // Onceki urun kaydi bitmeden baslama — cift tiklamada ikinci istek,
+  // birincinin actigi karti gorup uyarsin
+  const oncekiKayit = urunOlusturmaSirasi;
+  let sirayiBirak = () => {};
+  urunOlusturmaSirasi = new Promise<void>((bitti) => {
+    sirayiBirak = bitti;
+  });
+  await oncekiKayit;
+
+  try {
   /*
    * Stok kodu boş bırakılırsa kategoriye göre kısa kod üretilir (TEL00001).
    * Kullanıcı elle kod yazmışsa ona dokunulmaz — eski kayıtlarla ve dış
@@ -5497,11 +5567,36 @@ app.post<{
       }
     }
 
+    /*
+     * MUKERRER URUN KORUMASI (11 Aralik 2026). Ayni adla ikinci kart
+     * sessizce aciliyordu; stok ve satis iki karta bolunuyordu. Ayni ad,
+     * farkli renk/kalite mesru olabildigi icin engel degil SORU: ekran
+     * mevcut kartlari gosterir, kullanici isterse mukerrerOnay ile acar.
+     */
+    const temizAd = name.replace(/\s+/g, ' ').trim();
+    const benzerler = request.body.mukerrerOnay
+      ? []
+      : (
+          await prisma.product.findMany({
+            where: AKTIF_URUN_FILTRESI,
+            select: { id: true, sku: true, name: true, color: true, quality: true },
+          })
+        )
+          .filter((u) => urunAdiAnahtari(u.name) === urunAdiAnahtari(temizAd))
+          .slice(0, 10);
+    if (benzerler.length > 0) {
+      return reply.status(409).send({
+        success: false,
+        message: `Bu adda ürün zaten var: ${benzerler.map((b) => b.sku).join(', ')}`,
+        errors: { kod: 'MUKERRER_URUN', urunler: benzerler },
+      });
+    }
+
     const product = await prisma.$transaction(async (tx) => {
       const created = await tx.product.create({
         data: {
           sku: resolvedSku,
-          name: name.trim(),
+          name: temizAd,
           costPrice,
           priceTl: resolvedPriceTl,
           priceUsd: resolvedPriceUsd,
@@ -5555,6 +5650,9 @@ app.post<{
       message: 'Ürün eklenemedi. SKU veya barkod benzersiz olmalı.',
       errors: null,
     });
+  }
+  } finally {
+    sirayiBirak();
   }
 });
 
@@ -5648,7 +5746,7 @@ app.get<{
 
 /*
  * Yukleme oncesi on kontrol — dosya okunur, sayilir, HICBIR SEY YAZILMAZ.
- * Ekran once buraya gonderir; "yeni acilacak ama adi mevcut" satir varsa
+ * Ekran once buraya gonderir; ATLANACAK satir varsa
  * kullaniciya sorar, onaylarsa asagidaki gercek yukleme ucunu cagirir.
  */
 app.post('/api/products/import/excel/kontrol', async (request, reply) => {
@@ -5700,6 +5798,7 @@ let calisanExcelIsi: string | null = null;
 
 function excelIsMesaji(result: ImportResult): string {
   const notes: string[] = [`${result.created} yeni`, `${result.updated} güncellendi`];
+  if (result.skipped > 0) notes.push(`${result.skipped} satır atlandı`);
   if (result.deleted && result.deleted > 0) notes.push(`${result.deleted} silindi`);
   if (result.stockZeroed && result.stockZeroed > 0) notes.push(`${result.stockZeroed} faturalı ürün stok=0`);
   if (result.categoriesCreated && result.categoriesCreated > 0) notes.push(`${result.categoriesCreated} yeni kategori`);
@@ -5725,7 +5824,6 @@ app.post('/api/products/import/excel', async (request, reply) => {
     });
   }
 
-  const buffer = await upload.toBuffer();
   const is: ExcelIsi = {
     id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     dosyaAdi: upload.filename,
@@ -5739,7 +5837,17 @@ app.post('/api/products/import/excel', async (request, reply) => {
     mesaj: null,
   };
   excelIsleri.set(is.id, is);
+  // Kilit dosya OKUNMADAN alinir: okuma surerken gelen ikinci istek araya
+  // girip ayni dosyayi paralel yukluyor, urunleri ikizliyordu (11 Aralik 2026)
   calisanExcelIsi = is.id;
+  let buffer: Buffer;
+  try {
+    buffer = await upload.toBuffer();
+  } catch (error) {
+    calisanExcelIsi = null;
+    excelIsleri.delete(is.id);
+    throw error;
+  }
   request.log.info(`[excel ${is.id}] alindi: ${upload.filename}, ${buffer.length} bayt`);
 
   // Isi bu istegin disinda baslat; yanit hemen doner

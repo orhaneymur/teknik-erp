@@ -726,6 +726,143 @@ export async function exportProductsExcel(
 }
 
 /**
+ * Urun adi karsilastirma anahtari: bosluk ve buyuk/kucuk harf farki sayilmaz.
+ * Turkce i/I tuzagi: uc i'yi de I'ya indirip oyle buyutur; amac mukerreri
+ * yakalamak, harf inceligi degil.
+ */
+export function urunAdiAnahtari(ad: string | null | undefined): string {
+  return (ad ?? '').trim().replace(/\s+/g, ' ').replace(/[iİı]/g, 'I').toUpperCase();
+}
+
+type EslesecekSatir = {
+  excelId: number;
+  sku: string;
+  name: string;
+  color: string | null;
+  quality: string | null;
+  appearance: string | null;
+};
+
+type SatirKarari =
+  | { karar: 'guncelle'; id: number; sku: string }
+  | { karar: 'yeni' }
+  | { karar: 'atla'; neden: string; tur: 'ad' | 'kimlik' };
+
+/**
+ * Excel satiri hangi urune yazilacak — on kontrol ve yukleme AYNI karari
+ * kullanir.
+ *
+ *   1. Id tutuyorsa o urun; 2. yoksa StokKodu; 3. ikisi de yoksa yeni urun.
+ *
+ * Mukerrer urun korumasi (11 Aralik 2026 — "dosyada bir tane olan urun
+ * sistemde iki tane oluyor"). Uc durumda satir YAZILMAZ, atlanir ve raporlanir:
+ *   · yeni acilacak ama ayni adda urun var (renk/kalite/gorunum da
+ *     celismiyorsa): ayni dosyanin ikinci kez yuklenmesi boyle ikizliyordu
+ *   · Id bir urunu, StokKodu BASKA urunu gosteriyor ve ad da ayirt etmiyor:
+ *     eskiden Id'nin gosterdigi urunun ustune yaziliyordu
+ *   · ayni urune dosyada ikinci satir (kopyalanmis satir)
+ * Ad ile eslesen urun GUNCELLENMEZ: kodsuz satirin Bakiye'si bos olabilir,
+ * mevcut stogu sifirlardi.
+ */
+async function satirlariEslestir(
+  prisma: PrismaClient,
+  satirlar: EslesecekSatir[]
+): Promise<SatirKarari[]> {
+  const urunler = await prisma.product.findMany({
+    select: {
+      id: true, sku: true, name: true, color: true, quality: true,
+      appearance: true, deletedAt: true,
+    },
+  });
+  const kodAnahtari = (kod: string) => kod.trim().toUpperCase();
+  const idIle = new Map(urunler.map((u) => [u.id, u]));
+  const kodIle = new Map(urunler.map((u) => [kodAnahtari(u.sku), u]));
+
+  type Kart = Pick<EslesecekSatir, 'name' | 'color' | 'quality' | 'appearance'> & {
+    sku: string;
+    /** Sistemde kayitli degil, bu dosyanin onceki satiri */
+    dosyadan?: boolean;
+  };
+  const adIle = new Map<string, Kart[]>();
+  const adaEkle = (k: Kart) => {
+    const a = urunAdiAnahtari(k.name);
+    const liste = adIle.get(a);
+    if (liste) liste.push(k);
+    else adIle.set(a, [k]);
+  };
+  for (const u of urunler) if (!u.deletedAt) adaEkle(u);
+
+  // Ikisi de doluysa ve farkliysa gercekten farkli urundur
+  const celisir = (a: string | null, b: string | null) =>
+    Boolean(a?.trim() && b?.trim() && urunAdiAnahtari(a) !== urunAdiAnahtari(b));
+
+  const yazilanIdler = new Set<number>();
+  const yeniKodlar = new Set<string>();
+
+  return satirlar.map((s): SatirKarari => {
+    const idUrunu = idIle.get(s.excelId);
+    const kodUrunu = s.sku ? kodIle.get(kodAnahtari(s.sku)) : undefined;
+    let hedef = idUrunu ?? kodUrunu;
+
+    if (idUrunu && kodUrunu && idUrunu.id !== kodUrunu.id) {
+      const a = urunAdiAnahtari(s.name);
+      const idTutar = urunAdiAnahtari(idUrunu.name) === a;
+      const kodTutar = urunAdiAnahtari(kodUrunu.name) === a;
+      if (idTutar === kodTutar) {
+        return {
+          karar: 'atla',
+          tur: 'kimlik',
+          neden: `${s.name}: Id (${idUrunu.sku}) ile StokKodu (${kodUrunu.sku}) farkli urunleri gosteriyor, atlandi.`,
+        };
+      }
+      hedef = idTutar ? idUrunu : kodUrunu;
+    }
+
+    if (hedef) {
+      if (yazilanIdler.has(hedef.id)) {
+        return {
+          karar: 'atla',
+          tur: 'kimlik',
+          neden: `${s.name}: ${hedef.sku} urunu dosyada ikinci kez geciyor, atlandi.`,
+        };
+      }
+      yazilanIdler.add(hedef.id);
+      return { karar: 'guncelle', id: hedef.id, sku: hedef.sku };
+    }
+
+    if (s.sku && yeniKodlar.has(kodAnahtari(s.sku))) {
+      return {
+        karar: 'atla',
+        tur: 'kimlik',
+        neden: `${s.name}: ${s.sku} kodu dosyada ikinci kez geciyor, atlandi.`,
+      };
+    }
+
+    const ayni = adIle
+      .get(urunAdiAnahtari(s.name))
+      ?.find(
+        (k) =>
+          // Dosyada ikisinin de kendi kodu varsa kullanici bilerek ayirmistir
+          !(k.dosyadan && k.sku && s.sku) &&
+          !celisir(k.color, s.color) &&
+          !celisir(k.quality, s.quality) &&
+          !celisir(k.appearance, s.appearance)
+      );
+    if (ayni) {
+      return {
+        karar: 'atla',
+        tur: 'ad',
+        neden: `${s.name}: bu urun zaten var${ayni.sku ? ` (${ayni.sku})` : ''}, ikinci kez acilmadi.`,
+      };
+    }
+
+    if (s.sku) yeniKodlar.add(kodAnahtari(s.sku));
+    adaEkle({ ...s, dosyadan: true });
+    return { karar: 'yeni' };
+  });
+}
+
+/**
  * Stok Excel'i YUKLEMEDEN ONCE ne olacagini soyler.
  *
  * 9 ve 11 Eylul 2026'da ayni hata iki kez yasandi: sistemden indirilmemis
@@ -736,10 +873,8 @@ export async function exportProductsExcel(
  * "sessizce ikiye katlama" yolunu aciyor.
  *
  * Bu fonksiyon dosyayi importProductsExcel ile AYNI sekilde okur, ayni
- * eslestirme sirasini (Id -> StokKodu -> yeni) uygular ve yalnizca SAYAR;
- * veritabanina yazmaz. Ekran, "yeni acilacak ama adi mevcut bir urunle
- * ayni" satir varsa kullaniciya sorar. Silme yok, otomatik birlestirme
- * yok — yalnizca uyari.
+ * karari (satirlariEslestir) uygular ve yalnizca SAYAR; veritabanina
+ * yazmaz. Atlanacak satir varsa ekran yuklemeden once kullaniciya sorar.
  */
 export type ExcelOnKontrol = {
   toplamSatir: number;
@@ -747,9 +882,11 @@ export type ExcelOnKontrol = {
   guncellenecek: number;
   /** Hicbir kayda baglanmayan satirlar — yeni urun olarak ACILIR */
   yeniAcilacak: number;
-  /** Yeni acilacaklardan adi mevcut bir urunle birebir ayni olanlar */
+  /** Ayni urun zaten oldugu icin ATLANACAK satirlar (yeniye dahil degil) */
   adiMevcutOlanYeni: number;
-  /** Ornek adlar (en fazla 5) */
+  /** Id/StokKodu celistigi ya da tekrarlandigi icin ATLANACAK satirlar */
+  kimlikCakisan: number;
+  /** Ornek atlama nedenleri (en fazla 5) */
   ornekler: string[];
   /** Dosyanin kendi icinde ayni adla birden fazla yazilmis satir sayisi */
   dosyaIciMukerrerAd: number;
@@ -767,47 +904,36 @@ export async function excelOnKontrol(
         name: asString(cell(record, 'StokAdi', 'StokAd', 'UrunAdi', 'UrunAd')),
         sku: asString(cell(record, 'StokKodu', 'StokKod', 'SKU')),
         excelId: asNumber(cell(record, 'Id'), 0),
+        color: optionalString(cell(record, 'Renk')),
+        quality: qualityCodeFromLabel(optionalString(cell(record, 'Kalite'))),
+        appearance: appearanceCodeFromLabel(
+          optionalString(cell(record, 'Gorunum', 'Gorunun'))
+        ),
       };
     })
     .filter((r) => r.name);
 
-  const idler = [...new Set(satirlar.map((r) => r.excelId).filter((id) => Number.isInteger(id) && id > 0))];
-  const kodlar = [...new Set(satirlar.map((r) => r.sku).filter(Boolean))];
-  const [idIleBulunan, kodIleBulunan, mevcutAdlar] = await Promise.all([
-    idler.length ? prisma.product.findMany({ where: { id: { in: idler } }, select: { id: true } }) : [],
-    kodlar.length ? prisma.product.findMany({ where: { sku: { in: kodlar } }, select: { sku: true } }) : [],
-    prisma.product.findMany({ where: { deletedAt: null }, select: { name: true } }),
-  ]);
-  const idSeti = new Set(idIleBulunan.map((p) => p.id));
-  const kodSeti = new Set(kodIleBulunan.map((p) => p.sku));
-  // Turkce i/I tuzagi: 'iph'.toLocaleUpperCase('tr-TR') 'IPH' degil 'İPH'
-  // verir ve 'IPH-12' ile eslesmez. Uc i'yi de I'ya indirip oyle buyut;
-  // amac mukerreri yakalamak, harf inceligi degil.
-  const adAnahtari = (ad: string) =>
-    ad.trim().replace(/\s+/g, ' ').replace(/[iİı]/g, 'I').toUpperCase();
-  const mevcutAdSeti = new Set(mevcutAdlar.map((p) => adAnahtari(p.name)));
-
+  const kararlar = await satirlariEslestir(prisma, satirlar);
   let guncellenecek = 0;
   let yeniAcilacak = 0;
   let adiMevcutOlanYeni = 0;
+  let kimlikCakisan = 0;
   const ornekler: string[] = [];
-  const dosyaAdSayaci = new Map<string, number>();
-
-  for (const r of satirlar) {
-    const anahtar = adAnahtari(r.name);
-    dosyaAdSayaci.set(anahtar, (dosyaAdSayaci.get(anahtar) ?? 0) + 1);
-
-    if (idSeti.has(r.excelId) || (r.sku && kodSeti.has(r.sku))) {
-      guncellenecek += 1;
-      continue;
-    }
-    yeniAcilacak += 1;
-    if (mevcutAdSeti.has(anahtar)) {
-      adiMevcutOlanYeni += 1;
-      if (ornekler.length < 5) ornekler.push(r.name);
+  for (const k of kararlar) {
+    if (k.karar === 'guncelle') guncellenecek += 1;
+    else if (k.karar === 'yeni') yeniAcilacak += 1;
+    else {
+      if (k.tur === 'ad') adiMevcutOlanYeni += 1;
+      else kimlikCakisan += 1;
+      if (ornekler.length < 5) ornekler.push(k.neden);
     }
   }
 
+  const dosyaAdSayaci = new Map<string, number>();
+  for (const r of satirlar) {
+    const anahtar = urunAdiAnahtari(r.name);
+    dosyaAdSayaci.set(anahtar, (dosyaAdSayaci.get(anahtar) ?? 0) + 1);
+  }
   let dosyaIciMukerrerAd = 0;
   for (const sayi of dosyaAdSayaci.values()) {
     if (sayi > 1) dosyaIciMukerrerAd += sayi - 1;
@@ -818,6 +944,7 @@ export async function excelOnKontrol(
     guncellenecek,
     yeniAcilacak,
     adiMevcutOlanYeni,
+    kimlikCakisan,
     ornekler,
     dosyaIciMukerrerAd,
   };
@@ -907,7 +1034,7 @@ export async function importProductsExcel(
     hasCinIadeColumn: boolean;
   };
 
-  const parsedRows: ParsedRow[] = [];
+  let parsedRows: ParsedRow[] = [];
 
   for (const [index, row] of rows.entries()) {
     /*
@@ -1071,33 +1198,26 @@ export async function importProductsExcel(
    * ikinci kez eklerdi. Id hiç değişmediği için eski dosyalar çalışmaya
    * devam eder.
    *
-   * Id ile eşleşen satırda Excel'deki StokKodu YOK SAYILIR; veritabanındaki
-   * kod geçerli kalır. Kodları artık sistem üretiyor, Excel değil.
+   * Id ile eşleşen satırda Excel'deki StokKodu yazılmaz; veritabanındaki
+   * kod geçerli kalır. Kod BAŞKA bir ürününse satırın adına bakılır
+   * (bkz. satirlariEslestir — mükerrer ürün koruması da oradadır). Kodları artık sistem üretiyor, Excel değil.
    */
-  const idCandidates = [
-    ...new Set(
-      parsedRows
-        .map((row) => row.excelId)
-        .filter((id) => Number.isInteger(id) && id > 0)
-    ),
-  ];
-  const existingById =
-    idCandidates.length > 0
-      ? await prisma.product.findMany({
-          where: { id: { in: idCandidates } },
-          select: { id: true, sku: true },
-        })
-      : [];
-  const skuById = new Map(existingById.map((product) => [product.id, product.sku]));
+  const kararlar = await satirlariEslestir(prisma, parsedRows);
+  const yazilacaklar: ParsedRow[] = [];
 
-  for (const row of parsedRows) {
-    const dbSku = skuById.get(row.excelId)?.trim();
+  for (const [sira, row] of parsedRows.entries()) {
+    const k = kararlar[sira];
+    if (k.karar === 'atla') {
+      skipped += 1;
+      errors.push(`Satir ${row.rowIndex + 2} — ${k.neden}`);
+      continue;
+    }
+    yazilacaklar.push(row);
 
-    if (skuById.has(row.excelId)) {
-      // Id ile eşleşti: veritabanındaki kod geçerli
-      row.forcedExistingId = row.excelId;
-      if (dbSku) {
-        row.sku = dbSku;
+    if (k.karar === 'guncelle') {
+      row.forcedExistingId = k.id;
+      if (k.sku.trim()) {
+        row.sku = k.sku;
       } else {
         // Kaydın kodu boşmuş — şimdi doldurulur
         row.sku = sonrakiOtomatikKod(row.categoryName);
@@ -1114,6 +1234,8 @@ export async function importProductsExcel(
       autoSkuAssigned += 1;
     }
   }
+
+  parsedRows = yazilacaklar;
 
   const BATCH_SIZE = 50;
   const TX_TIMEOUT_MS = 120_000;

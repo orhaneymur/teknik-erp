@@ -26,7 +26,7 @@ API_PORT="${ERP_TEST_API:-3000}"
 KAP="erp-test-mysql"
 export DATABASE_URL="mysql://root:test@127.0.0.1:${MYSQL_PORT}/teknikerp"
 export ADMIN_USERNAME=admin ADMIN_PASSWORD=test JWT_SECRET=yerel-deneme
-export KUR_FARKI="${KUR_FARKI:-0.20}"
+export KUR_FARKI="${KUR_FARKI:-0.10}"
 # Canliyla ayni saat dilimi — gun sinirlari (anasayfa "bugun") buna bagli.
 # Git Bash bunu Windows sureclerine GECIRMEZ; orada makinenin kendi saat
 # dilimi gecerlidir (Turkiye'de zaten UTC+3). Linux'ta calisir.
@@ -57,6 +57,8 @@ BETIKLER=(
   "alis-saat-test:evet"
   "odeme-tarihi-test:evet"
   "yetki-test:evet"
+  "mukerrer-urun-fis-bakiye-test:evet"
+  "excel-mukerrer-test:evet"
   "harem-kur-test:evet"
   # kendi backend'ini 3011'de sahte Harem'le acar
   "harem-bekci-test:hayir"

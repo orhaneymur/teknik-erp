@@ -1,6 +1,6 @@
 # Durum ve Devam Notu
 
-Son güncelleme: **7 Aralık 2026**
+Son güncelleme: **11 Aralık 2026**
 
 Bu belge "nerede kaldık, sırada ne var" sorusunu cevaplar. Yeni bir
 oturuma başlarken önce buraya bak.
@@ -8,6 +8,27 @@ oturuma başlarken önce buraya bak.
 ---
 
 ## 0. TAM ŞU AN NEREDE KALDIK
+
+> **12 Aralık 2026 — kur farkı.** Orhan sunucuda `KUR_FARKI` 0,20 → **0,10**
+> yaptı. Repoda hâlâ 0,20 durduğu için `helm -f tenants/*.yaml` güncellemesi
+> bunu geri yazıyordu. Chart varsayılanı, backend yedeği, Shenzhen ve
+> Martech dosyaları artık **0.10**. Canlı pod'lar bu dosyayı kendiliğinden
+> okumaz: `update-all-tenants.sh` yalnızca imaj etiketini değiştirir
+> (`--reuse-values`). Helm kaydında hâlâ 0,20 duruyorsa bir kez
+> `--set tenant.kurFarki=0.10` (veya `-f` ilgili tenant dosyası) gerekir;
+> ondan sonra sıradan sürüm güncellemesi 0,10'u korur. Üst bar "Harem +0,10"
+> yazmalı. TL tahsilat bu kurdan dolara çevrilir: fark düşünce aynı TL
+> daha fazla dolar yazar.
+
+> **11 Aralık 2026.** Canlı, prova ve Martech **v1.22.41** (`/api/version`
+> ile görüldü; aşağıdaki "kurulmadı" notu eskidir). Demo v1.22.23.
+> Yerelde hazır, commit'siz: Excel mükerrer ürün, fiş bakiyesi/baskı
+> eşitliği, stok kartı uyarısı → v1.22.42 adayı. **Yeni düzen (Orhan):**
+> Claude provaya kurar, Orhan kontrol edip canlıya alır; erişim
+> `tools/prova-kapisi.sh` (kurulum Orhan'da: `tools/kapi-kur.sh`).
+> Tüm iş listesi: `docs/yol-haritasi-dahili.md` (yalnızca bu bilgisayarda).
+> **BEKLEMEDE:** Orhan hazır olunca devam; kod yayımlanmadı, hiçbir onay
+> verilmedi. Kaldığımız yer o dosyanın "BURADAN DEVAM" bölümünde.
 
 > **v1.22.41 — 7 Aralık 2026. İMAJLAR DOCKER HUB'DA, PROVAYA/CANLIYA
 > HENÜZ KURULMADI.** Canlı ve prova v1.22.38'de (`/api/version` ile

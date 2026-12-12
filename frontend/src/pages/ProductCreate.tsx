@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
-import { Package, PlusCircle, Save } from 'lucide-react';
+import { AlertTriangle, Package, PlusCircle, Save } from 'lucide-react';
 import { API_BASE, ensureArray, formatUsd, roundPrice, toIntegerQty } from '../lib/api';
 import TypeaheadField from '../components/TypeaheadField';
 import {
@@ -23,6 +23,15 @@ type BrandModelOption = {
   /** MODEL kayitlarinda bagli oldugu MARKA kaydinin id'si (v1.12.0) */
   parentId?: number | null;
   category: { id: number; name: string } | null;
+};
+
+/** Aynı adla kayıtlı kart — sunucu 409 ile döner */
+type BenzerUrun = {
+  id: number;
+  sku: string;
+  name: string;
+  color: string | null;
+  quality: string | null;
 };
 
 type ProductCreateProps = {
@@ -61,6 +70,10 @@ export default function ProductCreate({ onNotify }: ProductCreateProps) {
   const [barcode, setBarcode] = useState('');
   const [initialQuantity, setInitialQuantity] = useState('0');
   const [submitting, setSubmitting] = useState(false);
+  /** Çift tıklama kilidi — state bir sonraki çizimde güncellenir, ref hemen */
+  const kayitSuruyor = useRef(false);
+  /** Dolu ise "bu ürün zaten var" uyarısı gösterilir */
+  const [benzerler, setBenzerler] = useState<BenzerUrun[]>([]);
 
   const notify = (type: 'success' | 'error', message: string) => {
     onNotify?.(type, message);
@@ -265,6 +278,7 @@ export default function ProductCreate({ onNotify }: ProductCreateProps) {
     setCompatibleWith('');
     setBarcode('');
     setInitialQuantity('0');
+    setBenzerler([]);
   };
 
   const applyCategory = (value: number | '') => {
@@ -274,8 +288,8 @@ export default function ProductCreate({ onNotify }: ProductCreateProps) {
     setModelText('');
   };
 
-  const handleSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const kaydet = async (mukerrerOnay = false) => {
+    if (kayitSuruyor.current) return;
 
     if (!name.trim()) {
       notify('error', 'Stok adı zorunludur.');
@@ -298,11 +312,13 @@ export default function ProductCreate({ onNotify }: ProductCreateProps) {
         ? parsedSale2
         : parsedSale;
 
+    kayitSuruyor.current = true;
     setSubmitting(true);
     try {
       const response = await axios.post(`${API_BASE}/api/products`, {
         // Ad yalnızca yazıldığı gibi kaydedilir — marka/model kendi alanlarında durur
         name: name.trim(),
+        mukerrerOnay,
         costPrice: parsedCost,
         priceUsd: parsedSale,
         priceUsd2: resolvedSale2,
@@ -331,12 +347,20 @@ export default function ProductCreate({ onNotify }: ProductCreateProps) {
         resetForm();
       }
     } catch (error) {
+      if (
+        axios.isAxiosError(error) &&
+        error.response?.data?.errors?.kod === 'MUKERRER_URUN'
+      ) {
+        setBenzerler(ensureArray<BenzerUrun>(error.response.data.errors.urunler));
+        return;
+      }
       const message =
         axios.isAxiosError(error) && error.response?.data?.message
           ? String(error.response.data.message)
           : 'Stok kartı oluşturulamadı.';
       notify('error', message);
     } finally {
+      kayitSuruyor.current = false;
       setSubmitting(false);
     }
   };
@@ -358,7 +382,13 @@ export default function ProductCreate({ onNotify }: ProductCreateProps) {
         </div>
       </div>
 
-      <form onSubmit={handleSubmit} className="card-section overflow-hidden">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void kaydet();
+        }}
+        className="card-section overflow-hidden"
+      >
         <div className="grid grid-cols-1 gap-0 lg:grid-cols-2">
           <div className="space-y-4 border-b border-slate-100 p-5 lg:border-b-0 lg:border-r">
             <h2 className="text-sm font-bold uppercase tracking-wide text-indigo-700">
@@ -428,7 +458,10 @@ export default function ProductCreate({ onNotify }: ProductCreateProps) {
               <input
                 type="text"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setBenzerler([]);
+                }}
                 required
                 className={fieldClass}
                 placeholder="Ekran, batarya, cam..."
@@ -550,8 +583,9 @@ export default function ProductCreate({ onNotify }: ProductCreateProps) {
                 onChange={(e) => {
                   const next = e.target.value;
                   setPriceUsd(next);
-                  // Satış 2 boşsa otomatik aynı değeri yaz
-                  if (!priceUsd2.trim()) setPriceUsd2(next);
+                  // Satış 2 elle değiştirilmedikçe Satış 1'i izler. (Önceden
+                  // yalnızca İLK rakamı alıyordu: 15 yazınca Satış 2 = 1.)
+                  if (!priceUsd2.trim() || priceUsd2 === priceUsd) setPriceUsd2(next);
                 }}
                 required
                 className={fieldClass}
@@ -612,6 +646,43 @@ export default function ProductCreate({ onNotify }: ProductCreateProps) {
         </div>
 
         <div className="border-t border-slate-100 bg-white px-5 py-4">
+          {benzerler.length > 0 && (
+            <div
+              role="alert"
+              className="mb-4 rounded-xl border-2 border-amber-400 bg-amber-50 p-4 text-sm text-amber-900"
+            >
+              <p className="flex items-center gap-2 font-bold">
+                <AlertTriangle className="h-5 w-5 shrink-0" />
+                Bu adda ürün zaten var — kaydedilmedi
+              </p>
+              <ul className="mt-2 space-y-1">
+                {benzerler.map((urun) => (
+                  <li key={urun.id}>
+                    <span className="font-mono font-semibold">{urun.sku}</span> · {urun.name}
+                    {urun.color ? ` · ${urun.color}` : ''}
+                    {urun.quality ? ` · ${urun.quality}` : ''}
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBenzerler([])}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-700"
+                >
+                  Vazgeç
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void kaydet(true)}
+                  disabled={submitting}
+                  className="rounded-lg bg-amber-600 px-3 py-2 font-semibold text-white hover:bg-amber-700"
+                >
+                  Farklı ürün, yine de aç
+                </button>
+              </div>
+            </div>
+          )}
           <button type="submit" disabled={submitting} className="btn btn-secondary">
             <Save className="h-5 w-5" />
             {submitting ? 'Kaydediliyor...' : 'Stok Kartını Kaydet'}

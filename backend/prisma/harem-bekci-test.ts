@@ -31,7 +31,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 const SAHTE_PORT = 3398;
 const API_PORT = 3011;
 const API = `http://127.0.0.1:${API_PORT}`;
-const FARK = 0.2;
+const FARK = 0.1;
 
 let hata = 0;
 function kontrol(baslik: string, kosul: boolean, ayrinti: string) {
@@ -220,7 +220,7 @@ async function main() {
   kip = 'sessiz';
   await bekle(4000);
   k = await kur();
-  kontrol('Truncgil reddedildi, Harem kaldi', k.source.startsWith('Harem') && Math.abs(k.usd - 30.2) < 0.0001, `${k.source} ${k.usd}`);
+  kontrol('Truncgil reddedildi, Harem kaldi', k.source.startsWith('Harem') && Math.abs(k.usd - (30 + FARK)) < 0.0001, `${k.source} ${k.usd}`);
   kontrol('uyari "ESKİ" diyor', (k.uyari ?? '').includes('ESKİ'), String(k.uyari));
   kontrol('eski kurda bilgi degil uyari', k.bilgi === null, String(k.bilgi));
 

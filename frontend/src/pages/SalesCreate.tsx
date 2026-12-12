@@ -268,10 +268,12 @@ export default function SalesCreate({
   const [fulfilling, setFulfilling] = useState(false);
   const [displayInvoiceNo, setDisplayInvoiceNo] = useState('');
   const [removedItemIds, setRemovedItemIds] = useState<number[]>([]);
-  const [printBalance, setPrintBalance] = useState<{
-    before: number;
-    after: number;
-  } | null>(null);
+  /**
+   * Fişteki "Önceki bakiye" — kayıtlı fişte SUNUCUDAN gelir (fisBakiyesi).
+   * Böylece fişin içinden, anasayfadan ya da kayıt anında basılan çıktı
+   * aynıdır. Kaydedilmemiş fişte null; müşterinin o anki bakiyesi kullanılır.
+   */
+  const [oncekiBakiye, setOncekiBakiye] = useState<number | null>(null);
   /**
    * Kayıttan sonra sayfada kalınır; bu yeşil şerit "kaydedildi mi?"
    * sorusunu ekranın üstünde açıkça yanıtlar. Fişte bir şey değiştiği
@@ -355,19 +357,10 @@ export default function SalesCreate({
     // Ön sipariş cariye kayıt düşmez — bakiye değişmemiş gösterilir
     const affectsBalance = paymentMethod === 'Cari' && !isPreOrder;
 
-    if (printBalance) return printBalance;
-
-    if (isEditMode && affectsBalance) {
-      return {
-        before: roundPrice(selectedCustomer.balance - totalUsd),
-        after: selectedCustomer.balance,
-      };
-    }
-
-    const before = selectedCustomer.balance;
+    const before = oncekiBakiye ?? selectedCustomer.balance;
     const after = affectsBalance ? roundPrice(before + totalUsd) : before;
     return { before, after };
-  }, [selectedCustomer, paymentMethod, isPreOrder, printBalance, isEditMode, totalUsd]);
+  }, [selectedCustomer, paymentMethod, isPreOrder, oncekiBakiye, totalUsd]);
 
   /**
    * Fiş/PDF çıktısı HER ZAMAN fiş sırasında (kategori → doğal ad,
@@ -381,7 +374,11 @@ export default function SalesCreate({
    * Fişe basılacak kur: kaydedilmiş faturanınki öncelikli, yoksa anlık kur.
    * İkisi de yoksa null döner ve fişe TL satırı hiç basılmaz.
    */
-  const receiptTryRate = printTryRate ?? (rates.usd > 0 ? rates.usd : null);
+  // Kayitli fiste yalnizca KAYITTAKI kur basilir; kur yoksa TL satiri cikmaz.
+  // Sunucudan kur gelmeden (varsayilan 46,39) fise yazilmaz.
+  const receiptTryRate =
+    printTryRate ??
+    (!isEditMode && rates.source !== 'varsayılan' && rates.usd > 0 ? rates.usd : null);
 
   const receiptParty = printParty ?? selectedCustomer;
   const receiptPartyLines = useMemo(
@@ -458,7 +455,7 @@ export default function SalesCreate({
     setDisplayInvoiceNo('');
     setSavedNotice('');
     setPrintParty(null);
-    setPrintBalance(null);
+    setOncekiBakiye(null);
     setPrintTryRate(null);
     setOrderNotes('');
     setIsPreOrder(false);
@@ -509,6 +506,7 @@ export default function SalesCreate({
             /** Fişteki TL karşılığı için — eski faturalarda boş olabilir */
             tryRate: number | null;
             createdAt: string;
+            balanceBefore?: number;
             customer: { id: number; code: string; name: string; balance?: number };
             branch: { id: number };
             safe?: { id: number } | null;
@@ -565,6 +563,7 @@ export default function SalesCreate({
           setPaymentType(data.paymentType);
         }
         setPrintTryRate(typeof data.tryRate === 'number' ? data.tryRate : null);
+        setOncekiBakiye(typeof data.balanceBefore === 'number' ? data.balanceBefore : null);
         setProcessedBy(data.processedBy ?? '');
         setOrderNotes(data.orderNotes ?? '');
         const dt = data.deliveryType as DeliveryType;
@@ -847,7 +846,7 @@ export default function SalesCreate({
     setSavedNotice(null);
     setSelectedCustomer(customer);
     setCustomerSearch(`${customer.code} — ${customer.name}`);
-    setPrintBalance(null);
+    setOncekiBakiye(null);
     setPaymentMethod(defaultPaymentMethodForCustomer(customer));
   };
 
@@ -972,6 +971,7 @@ export default function SalesCreate({
          * (17 Eylul 2026 iade olayi).
          */
         kalemleriSepeteBagla(guncelleme.data?.data?.items);
+        setOncekiBakiye(typeof guncelleme.data?.data?.balanceBefore === 'number' ? guncelleme.data?.data?.balanceBefore : null);
         setSavedNotice(`Fatura güncellendi · ${displayInvoiceNo}`);
         notify('success', `Fatura güncellendi: ${displayInvoiceNo}`);
         setRemovedItemIds([]);
@@ -1038,11 +1038,7 @@ export default function SalesCreate({
               ? roundPrice(balanceBefore + totalUsd)
               : balanceBefore;
 
-        const showReceiptBalance =
-          affectsBalance || Math.abs(balanceBefore) > 0.0001;
-        if (showReceiptBalance) {
-          setPrintBalance({ before: balanceBefore, after: balanceAfter });
-        }
+        setOncekiBakiye(balanceBefore);
 
         if (savedCustomer?.balance != null) {
           setSelectedCustomer({ ...customer, balance: savedCustomer.balance });
@@ -1103,10 +1099,9 @@ export default function SalesCreate({
           if (afterSaleDone) return;
           afterSaleDone = true;
           // Müşteri ve sepet kalır — kontrol için; yalnızca yazdırma bayrakları temizlenir
+          // (kur ve önceki bakiye kalır: "Fiş Yazdır" aynı çıktıyı versin)
           setShouldPrint(false);
-          setPrintBalance(null);
           setPrintParty(null);
-          setPrintTryRate(null);
           onDataChange?.();
           void loadInitData();
         };

@@ -213,7 +213,7 @@ export default function CompanySettings() {
           <Satir
             etiket="Kur kaynağı"
             deger={rates.source}
-            ipucu="Firma farkı bu yazının içindedir — ör. “Harem +0,20”"
+            ipucu="Firma farkı bu yazının içindedir — ör. “Harem +0,10”"
           />
           <Satir
             etiket="1 USD"

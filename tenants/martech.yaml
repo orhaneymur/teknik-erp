@@ -13,9 +13,9 @@ tenant:
   companyName: "Martech"
   # Doviz kuru farki (TL) — Harem SATIS kurunun uzerine eklenir.
   # TL tahsilatin dolara cevrilmesini de etkiler. Chart varsayilani ile
-  # ayni; Orhan "kur farkina sonra bakalim" dedi (21 Eylul 2026) — karar
-  # verilince burasi ve helm upgrade.
-  kurFarki: 0.20
+  # ayni (0.10, 12 Aralik 2026). Onceki karar 0.20 idi; dosya eski
+  # kalirsa helm -f guncellemesi sunucudaki 0.10'u geri alir.
+  kurFarki: 0.10
   # Fisin ustune basilan logo — data URI olarak gomulu (chart /logo.png
   # dosyasini mount ETMIYOR; tek calisan bicim bu).
   # Kaynak: musterinin 512x512 renkli PNG'si; bosluklari kirpilip 1 bit

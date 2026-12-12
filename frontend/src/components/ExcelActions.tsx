@@ -17,6 +17,7 @@ type OnKontrol = {
   guncellenecek: number;
   yeniAcilacak: number;
   adiMevcutOlanYeni: number;
+  kimlikCakisan: number;
   ornekler: string[];
   dosyaIciMukerrerAd: number;
 };
@@ -125,11 +126,18 @@ export default function ExcelActions({
         const uyarilar: string[] = [];
         if (k.adiMevcutOlanYeni > 0) {
           uyarilar.push(
-            `${k.adiMevcutOlanYeni} satırın adı sistemde zaten olan bir ürünle AYNI ama Id / StokKodu eşleşmiyor. ` +
-              `Bunlar YENİ ÜRÜN olarak ikinci kez açılacak.\n` +
-              `Örnek: ${k.ornekler.join(' · ')}\n\n` +
-              `Doğru yol: sistemden Excel indir, değişiklikleri onun üstüne işle, Id ve StokKodu dolu hâlde geri yükle.`
+            `${k.adiMevcutOlanYeni} satırdaki ürün sistemde zaten var ama Id / StokKodu boş ya da tutmuyor. ` +
+              `Bu satırlar ATLANACAK; ikinci kart açılmaz, mevcut ürün de güncellenmez.\n` +
+              `Güncellemek için: sistemden Excel indir, değişiklikleri onun üstüne işle, Id ve StokKodu dolu hâlde geri yükle.`
           );
+        }
+        if (k.kimlikCakisan > 0) {
+          uyarilar.push(
+            `${k.kimlikCakisan} satırda Id ile StokKodu farklı ürünleri gösteriyor ya da aynı ürün iki kez yazılmış. Bu satırlar ATLANACAK.`
+          );
+        }
+        if (k.ornekler.length > 0) {
+          uyarilar.push(`Örnek:\n${k.ornekler.join('\n')}`);
         }
         if (k.dosyaIciMukerrerAd > 0) {
           uyarilar.push(`Dosyanın kendi içinde aynı adla birden fazla yazılmış ${k.dosyaIciMukerrerAd} satır var.`);
