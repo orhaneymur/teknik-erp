@@ -155,7 +155,6 @@ export default function CustomerBalances() {
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<BalanceCustomer | null>(null);
   const [creditLimitInput, setCreditLimitInput] = useState('');
-  const [balanceInput, setBalanceInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -194,7 +193,6 @@ export default function CustomerBalances() {
   const openEdit = (customer: BalanceCustomer) => {
     setEditing(customer);
     setCreditLimitInput(String(customer.creditLimit));
-    setBalanceInput(String(customer.balance));
     setSaveError(null);
   };
 
@@ -211,27 +209,20 @@ export default function CustomerBalances() {
     setSaveError(null);
     try {
       const creditLimit = Number(creditLimitInput.replace(',', '.'));
-      const balance = Number(balanceInput.replace(',', '.'));
       if (!Number.isFinite(creditLimit) || creditLimit < 0) {
         setSaveError('Geçerli bir kredi limiti girin.');
-        setSaving(false);
-        return;
-      }
-      if (!Number.isFinite(balance)) {
-        setSaveError('Geçerli bir bakiye girin.');
         setSaving(false);
         return;
       }
 
       await axios.put(`${API_BASE}/api/customers/${editing.id}`, {
         creditLimit,
-        balance,
       });
 
       setData((prev) => {
         if (!prev) return prev;
         const customers = prev.customers.map((c) =>
-          c.id === editing.id ? { ...c, creditLimit, balance } : c
+          c.id === editing.id ? { ...c, creditLimit } : c
         );
         const summary = summarize(customers);
         return { ...prev, customers, ...summary };
@@ -400,19 +391,12 @@ export default function CustomerBalances() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium text-slate-700">
-                  Bakiye ($)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={balanceInput}
-                  onChange={(e) => setBalanceInput(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  required
-                />
+                <p className="mb-1 text-sm font-medium text-slate-700">Bakiye ($)</p>
+                <p className="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-800">
+                  {formatMoney(editing.balance)}
+                </p>
                 <p className="mt-1 text-xs text-slate-400">
-                  Pozitif: müşteri borçlu · Negatif: müşteriye alacaklısınız (bizde bakiye)
+                  Bakiye buradan değişmez. Fiş ve tahsilat yazar; limit kaydı bakiyenin üstüne yazmaz.
                 </p>
               </div>
               {saveError && (

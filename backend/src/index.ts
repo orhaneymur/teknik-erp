@@ -178,6 +178,12 @@ function calcLineTotalTl(item: StoreItem): number {
   return roundMoney(base * (1 - discount / 100));
 }
 
+/** Alış katmanının birim maliyeti: indirim düşülmüş net fiyat. Liste fiyatı değil. */
+function netAlisBirimMaliyet(unitPrice: number, discountPercent: number): number {
+  const indirim = Number(discountPercent) || 0;
+  return roundMoney(Math.max(0, Number(unitPrice) || 0) * (1 - indirim / 100));
+}
+
 function normalizeStoreItem(item: StoreItem): StoreItem {
   return {
     productId: Number(item.productId),
@@ -543,6 +549,95 @@ async function applyInvoiceStockDelta(
   } else if (invoiceType === 'ALIS' || invoiceType === 'IADE') {
     await adjustStockQuantity(tx, productId, branchId, qtyDelta);
   }
+}
+
+/**
+ * Satış kaleminin adedi değişince FIFO da aynı fark kadar gider.
+ * Artan adet eski katmandan tüketilir, birim maliyet yeniden tartılır.
+ * Azalan adet, satırda donmuş maliyetle geri konur.
+ * Değişmediyse null döner; çağıran mevcut unitCost'u olduğu gibi bırakır.
+ */
+async function satisAdetFarkiKatmani(
+  tx: Prisma.TransactionClient,
+  params: {
+    productId: number;
+    branchId: number;
+    eskiAdet: number;
+    yeniAdet: number;
+    eskiBirimMaliyet: number | null;
+    varsayilanMaliyet: number;
+  }
+): Promise<number | null> {
+  const delta = params.yeniAdet - params.eskiAdet;
+  if (delta === 0) return null;
+
+  if (delta > 0) {
+    const ek = await lotTuket(tx, {
+      productId: params.productId,
+      branchId: params.branchId,
+      quantity: delta,
+      varsayilanMaliyet: params.varsayilanMaliyet,
+    });
+    const eski = params.eskiBirimMaliyet ?? params.varsayilanMaliyet;
+    return (
+      Math.round(((eski * params.eskiAdet + ek * delta) / params.yeniAdet) * 1e6) / 1e6
+    );
+  }
+
+  await lotEkle(tx, {
+    productId: params.productId,
+    branchId: params.branchId,
+    quantity: -delta,
+    unitCost: params.eskiBirimMaliyet ?? params.varsayilanMaliyet,
+  });
+  return null;
+}
+
+/**
+ * Alış kalemi düzenlenince onun açtığı katmanın kalanı ve birim maliyeti
+ * yeni adet / net fiyata çekilir. Katmandan satış olduysa satılan adedin
+ * altına inilemez.
+ */
+async function alisKatmaniniGuncelle(
+  tx: Prisma.TransactionClient,
+  params: {
+    productId: number;
+    branchId: number;
+    kalemId: number;
+    eskiAdet: number;
+    yeniAdet: number;
+    birimMaliyet: number;
+  }
+) {
+  const lot = await tx.stockLot.findFirst({
+    where: { sourceInvoiceItemId: params.kalemId },
+    orderBy: { id: 'asc' },
+  });
+
+  if (!lot) {
+    await lotEkle(tx, {
+      productId: params.productId,
+      branchId: params.branchId,
+      quantity: params.yeniAdet,
+      unitCost: params.birimMaliyet,
+      sourceInvoiceItemId: params.kalemId,
+    });
+    return;
+  }
+
+  const satilmis = Math.max(0, params.eskiAdet - lot.quantity);
+  const kalan = params.yeniAdet - satilmis;
+  if (kalan < 0) {
+    throw new Error('Bu alış kaleminden satış yapılmış; adet, satılandan az olamaz.');
+  }
+
+  await tx.stockLot.update({
+    where: { id: lot.id },
+    data: {
+      quantity: kalan,
+      unitCost: roundMoney(Math.max(0, params.birimMaliyet)),
+    },
+  });
 }
 
 async function applyInvoiceFinancialDelta(
@@ -3031,6 +3126,18 @@ app.post<{ Params: { id: string } }>(
         }
 
         await assertInvoiceCanTrash(tx, invoice);
+        /*
+         * İki kez basılırsa ikisi de "silinmemiş" görüp stoku iki kez
+         * geri koyuyordu. Satır kilitlenir: deletedAt yazan tek istek
+         * etkileri geri alır, diğeri daha stoka dokunmadan durur.
+         */
+        const claimed = await tx.invoice.updateMany({
+          where: { id, deletedAt: null },
+          data: { deletedAt: new Date() },
+        });
+        if (claimed.count !== 1) {
+          throw new Error('Bu fatura zaten silinmiş işlemler listesinde.');
+        }
         await reverseInvoiceEffects(tx, invoice);
 
         return tx.invoice.update({
@@ -3362,6 +3469,21 @@ app.put<{
               -current.quantity
             );
 
+            if (existing.type === 'SATIS' && !nextIsPreOrder) {
+              const urun = await tx.product.findUnique({
+                where: { id: current.productId },
+                select: { costPrice: true },
+              });
+              await lotEkle(tx, {
+                productId: current.productId,
+                branchId: merkezDepoId,
+                quantity: current.quantity,
+                unitCost: current.unitCost ?? urun?.costPrice ?? 0,
+              });
+            } else if (existing.type === 'ALIS' || existing.type === 'IADE') {
+              await lotKaldir(tx, current.id);
+            }
+
             await tx.invoiceItem.delete({ where: { id: itemId } });
             itemMap.delete(itemId);
           }
@@ -3402,6 +3524,36 @@ app.put<{
             patch.isChinaReturn !== undefined
               ? Boolean(patch.isChinaReturn)
               : current.isChinaReturn;
+
+          let yeniBirimMaliyet: number | null = null;
+          if (existing.type === 'SATIS' && !nextIsPreOrder && nextQty !== current.quantity) {
+            const urun = await tx.product.findUnique({
+              where: { id: current.productId },
+              select: { costPrice: true },
+            });
+            yeniBirimMaliyet = await satisAdetFarkiKatmani(tx, {
+              productId: current.productId,
+              branchId: merkezDepoId,
+              eskiAdet: current.quantity,
+              yeniAdet: nextQty,
+              eskiBirimMaliyet: current.unitCost,
+              varsayilanMaliyet: urun?.costPrice ?? 0,
+            });
+          } else if (
+            existing.type === 'ALIS' &&
+            (nextQty !== current.quantity ||
+              nextUnitPrice !== current.unitPrice ||
+              nextDiscount !== current.discountPercent)
+          ) {
+            await alisKatmaniniGuncelle(tx, {
+              productId: current.productId,
+              branchId: merkezDepoId,
+              kalemId: current.id,
+              eskiAdet: current.quantity,
+              yeniAdet: nextQty,
+              birimMaliyet: netAlisBirimMaliyet(nextUnitPrice, nextDiscount),
+            });
+          }
 
           if (existing.type === 'IADE' && nextChinaReturn !== current.isChinaReturn) {
             /*
@@ -3449,6 +3601,7 @@ app.put<{
               unitPrice: roundMoney(nextUnitPrice),
               discountPercent: nextDiscount,
               totalPrice: lineTotal,
+              ...(yeniBirimMaliyet != null ? { unitCost: yeniBirimMaliyet } : {}),
               ...(existing.type === 'IADE' ? { isChinaReturn: nextChinaReturn } : {}),
             },
           });
@@ -3498,7 +3651,7 @@ app.put<{
           const newChinaReturn =
             existing.type === 'IADE' ? Boolean(patch.isChinaReturn) : false;
 
-          await tx.invoiceItem.create({
+          const yeniKalem = await tx.invoiceItem.create({
             data: {
               invoiceId: id,
               productId,
@@ -3518,6 +3671,27 @@ app.put<{
             depotForReturnItem(newChinaReturn),
             nextQty
           );
+
+          if (existing.type === 'SATIS' && !nextIsPreOrder) {
+            const birim = await lotTuket(tx, {
+              productId,
+              branchId: merkezDepoId,
+              quantity: nextQty,
+              varsayilanMaliyet: product.costPrice,
+            });
+            await tx.invoiceItem.update({
+              where: { id: yeniKalem.id },
+              data: { unitCost: birim },
+            });
+          } else if (existing.type === 'ALIS') {
+            await lotEkle(tx, {
+              productId,
+              branchId: merkezDepoId,
+              quantity: nextQty,
+              unitCost: netAlisBirimMaliyet(nextUnitPrice, nextDiscount),
+              sourceInvoiceItemId: yeniKalem.id,
+            });
+          }
         }
       }
 
@@ -3677,6 +3851,22 @@ app.post<{ Params: { id: string } }>(
         if (existing.type !== 'SATIS' || !existing.isPreOrder) {
           throw new Error('Yalnızca ön sipariş satış faturaları tamamlanabilir.');
         }
+        if (existing.deletedAt) {
+          throw new Error('Silinmiş ön sipariş tamamlanamaz.');
+        }
+
+        /*
+         * İki kez "stok düş" ya da silindikten sonra tamamlama, stoku
+         * ikinci kez düşürüyordu. Önce satır kilitlenir; kazanan tek
+         * istek stoğa dokunur.
+         */
+        const claimed = await tx.invoice.updateMany({
+          where: { id, type: 'SATIS', isPreOrder: true, deletedAt: null },
+          data: { isPreOrder: false },
+        });
+        if (claimed.count !== 1) {
+          throw new Error('Bu ön sipariş zaten tamamlanmış veya silinmiş.');
+        }
 
         const merkezDepoId = await getDepotBranchId(tx, 'MERKEZ');
 
@@ -3743,6 +3933,7 @@ app.post<{ Params: { id: string } }>(
               type: 'GIRIS',
               amount: existing.totalAmountTl,
               description: `${existing.invoiceNo} satış tahsilatı (${existing.paymentMethod})`,
+              createdAt: existing.createdAt,
             },
           });
         }
@@ -3949,7 +4140,7 @@ app.post<{
           productId: kalem.productId,
           branchId: stockBranchId,
           quantity: kalem.quantity,
-          unitCost: kalem.unitPrice,
+          unitCost: netAlisBirimMaliyet(kalem.unitPrice, kalem.discountPercent),
           sourceInvoiceItemId: kalem.id,
         });
 
@@ -4262,7 +4453,6 @@ app.put<{
     taxOffice?: string;
     taxNumber?: string;
     creditLimit?: number;
-    balance?: number;
   };
 }>('/api/customers/:id', async (request, reply) => {
   const id = Number(request.params.id);
@@ -4295,7 +4485,6 @@ app.put<{
     taxOffice,
     taxNumber,
     creditLimit,
-    balance,
   } = request.body ?? {};
 
   if (name !== undefined && !name.trim()) {
@@ -4327,7 +4516,11 @@ app.put<{
           ? { taxNumber: taxNumber.trim() || null }
           : {}),
         ...(creditLimit !== undefined ? { creditLimit } : {}),
-        ...(balance !== undefined && Number.isFinite(balance) ? { balance } : {}),
+        /*
+         * Bakiye bu uçtan yazılmaz. Limit ekranı kartı açıldığı andaki
+         * bakiyeyi birlikte gönderiyordu; arada kesilen fiş siliniyor,
+         * ortada hareket de kalmıyordu. Bakiye yalnız fiş ve tahsilatla değişir.
+         */
       },
     });
 
@@ -4596,6 +4789,17 @@ app.put<{
 
       if (!existing || !existing.customerId) {
         throw new Error('Düzenlenebilir cari ödeme kaydı bulunamadı.');
+      }
+
+      /*
+       * Nakit satışın kasa satırı bir cari tahsilat değildir. Buradan
+       * tutarı değiştirmek, kasadaki parayı cari bakiyeye de yazar ve
+       * müşterinin borcu kendiliğinden kayar.
+       */
+      if (existing.description.includes('satış tahsilatı')) {
+        throw new Error(
+          'Bu kayıt bir satış tahsilatı. Tutarı buradan değiştirmek cari bakiyeyi bozar; satış fişini düzenleyin.'
+        );
       }
 
       const nextCustomerId = body.customerId ?? existing.customerId;
@@ -4998,6 +5202,7 @@ app.post<{
             type: 'GIRIS',
             amount: totalAmountTl,
             description: `${invoiceNo} satış tahsilatı (${paymentMethod})`,
+            createdAt: invoiceCreatedAt,
           },
         });
       } else if (paymentMethod === 'Cari') {
@@ -5321,6 +5526,39 @@ app.post<{
         const product = await tx.product.findUnique({ where: { id: item.productId } });
         if (!product) {
           throw new Error(`Ürün bulunamadı (id: ${item.productId}).`);
+        }
+
+        /*
+         * Bu müşteriye satılmış malın üstüne çıkılamaz. Satış kaydı
+         * hiç yoksa (eski sistemden kalan iade) engel yok.
+         */
+        const [satis, iade] = await Promise.all([
+          tx.invoiceItem.aggregate({
+            where: {
+              productId: item.productId,
+              invoice: {
+                type: 'SATIS',
+                customerId,
+                isPreOrder: false,
+                deletedAt: null,
+              },
+            },
+            _sum: { quantity: true },
+          }),
+          tx.invoiceItem.aggregate({
+            where: {
+              productId: item.productId,
+              invoice: { type: 'IADE', customerId, deletedAt: null },
+            },
+            _sum: { quantity: true },
+          }),
+        ]);
+        const satilan = satis._sum.quantity ?? 0;
+        const iadeEdilen = iade._sum.quantity ?? 0;
+        if (satilan > 0 && iadeEdilen + item.quantity > satilan + 1e-6) {
+          throw new Error(
+            `${product.sku} bu müşteriye ${satilan} adet satılmış, ${iadeEdilen} adet iade alınmış. Fazlası iade edilemez.`
+          );
         }
       }
 
@@ -6639,6 +6877,19 @@ app.post<{
           },
           data: { quantity: { decrement: quantity } },
         });
+
+        const birim = await lotTuket(tx, {
+          productId,
+          branchId: fromBranchId,
+          quantity,
+          varsayilanMaliyet: product.costPrice,
+        });
+        await lotEkle(tx, {
+          productId,
+          branchId: toBranchId,
+          quantity,
+          unitCost: birim,
+        });
       }
 
       const destStock = await tx.productStock.findUnique({
@@ -7937,7 +8188,7 @@ app.get<{
 
 app.get('/api/reports/stock-value', async (request, reply) => {
   const stocks = await prisma.productStock.findMany({
-    where: { branch: { name: 'MERKEZ_DEPO' } },
+    where: { branch: { name: 'MERKEZ_DEPO' }, product: { deletedAt: null } },
     include: {
       product: {
         select: { id: true, sku: true, name: true, costPrice: true, priceUsd: true },

@@ -890,6 +890,14 @@ export type ExcelOnKontrol = {
   ornekler: string[];
   /** Dosyanin kendi icinde ayni adla birden fazla yazilmis satir sayisi */
   dosyaIciMukerrerAd: number;
+  /** Gelen Adet dolu: stok ARTAR. Ayni dosya ikinci kez yuklenirse yine eklenir. */
+  gelenAdetDolu: number;
+  /** Hem Gelen Adet hem Bakiye dolu. Yukleme Bakiye'yi yok sayar, ekler. */
+  bakiyeVeGelenBirlikte: number;
+  /** Bakiye sutunu yok ve Gelen Adet de bos: mevcut stok korunur, sifirlanmaz. */
+  bakiyeSutunuYok: number;
+  /** Bakiye, merkez stoktan kucuk yazilmis. Yukleme stogu dusurur. */
+  stokAzalacak: number;
 };
 
 export async function excelOnKontrol(
@@ -909,6 +917,9 @@ export async function excelOnKontrol(
         appearance: appearanceCodeFromLabel(
           optionalString(cell(record, 'Gorunum', 'Gorunun'))
         ),
+        gelenAdet: asNumber(cell(record, 'GelenAdet', 'GelenAdedi'), 0),
+        hasBakiye: hasCell(record, 'Bakiye', 'MerkezDepo'),
+        bakiye: asNumber(cell(record, 'Bakiye', 'MerkezDepo'), 0),
       };
     })
     .filter((r) => r.name);
@@ -939,6 +950,41 @@ export async function excelOnKontrol(
     if (sayi > 1) dosyaIciMukerrerAd += sayi - 1;
   }
 
+  let gelenAdetDolu = 0;
+  let bakiyeVeGelenBirlikte = 0;
+  let bakiyeSutunuYok = 0;
+  const azalacakAday: { id: number; bakiye: number }[] = [];
+  for (let i = 0; i < kararlar.length; i += 1) {
+    const satir = satirlar[i];
+    const karar = kararlar[i];
+    if (!satir || !karar) continue;
+    if (satir.gelenAdet !== 0) gelenAdetDolu += 1;
+    if (satir.gelenAdet !== 0 && satir.hasBakiye) bakiyeVeGelenBirlikte += 1;
+    if (!satir.hasBakiye && satir.gelenAdet === 0 && karar.karar === 'guncelle') {
+      bakiyeSutunuYok += 1;
+    }
+    if (karar.karar === 'guncelle' && satir.gelenAdet === 0 && satir.hasBakiye) {
+      azalacakAday.push({ id: karar.id, bakiye: satir.bakiye });
+    }
+  }
+
+  let stokAzalacak = 0;
+  if (azalacakAday.length > 0) {
+    const { merkezId } = await getDepotIds(prisma);
+    const stoklar = await prisma.productStock.findMany({
+      where: {
+        branchId: merkezId,
+        productId: { in: azalacakAday.map((a) => a.id) },
+      },
+      select: { productId: true, quantity: true },
+    });
+    const miktar = new Map(stoklar.map((s) => [s.productId, s.quantity]));
+    for (const aday of azalacakAday) {
+      const mevcut = miktar.get(aday.id) ?? 0;
+      if (aday.bakiye < mevcut - 1e-6) stokAzalacak += 1;
+    }
+  }
+
   return {
     toplamSatir: satirlar.length,
     guncellenecek,
@@ -947,6 +993,10 @@ export async function excelOnKontrol(
     kimlikCakisan,
     ornekler,
     dosyaIciMukerrerAd,
+    gelenAdetDolu,
+    bakiyeVeGelenBirlikte,
+    bakiyeSutunuYok,
+    stokAzalacak,
   };
 }
 
@@ -1026,6 +1076,8 @@ export async function importProductsExcel(
     barcodeRaw: string | null;
     hasBarcodeColumn: boolean;
     merkezQty: number;
+    /** Bakiye / MerkezDepo sutunu dosyada var mi. Yoksa stok sifirlanmaz. */
+    hasBakiyeColumn: boolean;
     /** Excel'de GelenAdet sutunu doldurulmus mu */
     hasGelenAdet: boolean;
     /** Mevcut stoga eklenecek adet */
@@ -1126,6 +1178,7 @@ export async function importProductsExcel(
       hasBarcodeColumn: hasCell(record, 'Barkod'),
       /** Bakiye = MERKEZ_DEPO stok adedi */
       merkezQty: asNumber(cell(record, 'Bakiye', 'MerkezDepo'), 0),
+      hasBakiyeColumn: hasCell(record, 'Bakiye', 'MerkezDepo'),
       hasGelenAdet: asNumber(cell(record, 'GelenAdet', 'GelenAdedi'), 0) !== 0,
       gelenAdet: asNumber(cell(record, 'GelenAdet', 'GelenAdedi'), 0),
       cinIadeQty: asNumber(cell(record, 'CinIadeDepo'), 0),
@@ -1345,19 +1398,25 @@ export async function importProductsExcel(
 
     existingBySku.set(item.sku, product.id);
     /*
-     * GelenAdet sutunu doluysa Bakiye YOK SAYILIR ve adet mevcut stoga
-     * EKLENIR. Bos ise eski davranis surer: Bakiye stok adedini belirler.
+     * GelenAdet doluysa Bakiye yok sayilir ve adet EKLENIR.
+     * Bakiye sutunu dosyada yoksa ve Gelen Adet de bosssa stoga dokunulmaz:
+     * eksik sutun eskiden 0 sanilip stogu sifirliyordu.
      */
-    const merkezStok = item.hasGelenAdet
-      ? await addToStock(tx, product.id, merkezId, item.gelenAdet)
-      : (await upsertStock(tx, product.id, merkezId, item.merkezQty), item.merkezQty);
+    let merkezStok: number | null = null;
+    if (item.hasGelenAdet) {
+      merkezStok = await addToStock(tx, product.id, merkezId, item.gelenAdet);
+    } else if (item.hasBakiyeColumn) {
+      await upsertStock(tx, product.id, merkezId, item.merkezQty);
+      merkezStok = item.merkezQty;
+    }
 
     /*
-     * Stok yazildi; FIFO katmanlari da ayni sayiya cekilir. Yapilmazsa
-     * Excel yuklendigi anda katmanlar stoktan ayrisir ve stok deger
-     * raporu yanlis olur.
+     * Stok yazildiysa FIFO katmanlari da ayni sayiya cekilir. Yazilmadiysa
+     * katmanlar oldugu gibi kalir.
      */
-    await katmanlariStogaEsitle(tx, product.id, merkezId, merkezStok, item.costPrice);
+    if (merkezStok !== null) {
+      await katmanlariStogaEsitle(tx, product.id, merkezId, merkezStok, item.costPrice);
+    }
 
     /*
      * Cin iade deposunda YALNIZCA gercekten iade edilmis mal durur.

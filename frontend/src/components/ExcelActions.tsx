@@ -20,6 +20,10 @@ type OnKontrol = {
   kimlikCakisan: number;
   ornekler: string[];
   dosyaIciMukerrerAd: number;
+  gelenAdetDolu?: number;
+  bakiyeVeGelenBirlikte?: number;
+  bakiyeSutunuYok?: number;
+  stokAzalacak?: number;
 };
 
 type ExcelActionsProps = {
@@ -141,6 +145,26 @@ export default function ExcelActions({
         }
         if (k.dosyaIciMukerrerAd > 0) {
           uyarilar.push(`Dosyanın kendi içinde aynı adla birden fazla yazılmış ${k.dosyaIciMukerrerAd} satır var.`);
+        }
+        if ((k.bakiyeVeGelenBirlikte ?? 0) > 0) {
+          uyarilar.push(
+            `${k.bakiyeVeGelenBirlikte} satırda hem Bakiye hem Gelen Adet dolu. ` +
+              `Bakiye yok sayılır, Gelen Adet mevcut stoka EKLENİR. Aynı dosyayı ikinci kez yüklerseniz adet yine eklenir.`
+          );
+        } else if ((k.gelenAdetDolu ?? 0) > 0) {
+          uyarilar.push(
+            `${k.gelenAdetDolu} satırda Gelen Adet dolu. Bu adet mevcut stoka EKLENİR. Aynı dosyayı ikinci kez yüklerseniz yine eklenir.`
+          );
+        }
+        if ((k.bakiyeSutunuYok ?? 0) > 0) {
+          uyarilar.push(
+            `${k.bakiyeSutunuYok} satırda Bakiye sütunu yok ve Gelen Adet de boş. Bu ürünlerin stoğu DEĞİŞMEZ; sıfırlanmaz.`
+          );
+        }
+        if ((k.stokAzalacak ?? 0) > 0) {
+          uyarilar.push(
+            `${k.stokAzalacak} üründe yazılan Bakiye, şu anki stoktan küçük. Yükleme bu stokları DÜŞÜRÜR.`
+          );
         }
         if (uyarilar.length > 0) {
           const devam = window.confirm(
