@@ -1,0 +1,121 @@
+---
+description: TeknikERP proje kuralları — her oturumda geçerli
+alwaysApply: true
+---
+
+# TeknikERP — oturum başlangıcı
+
+Bu dosya Cursor içindir; kaynağı `CLAUDE.md`'dir (Claude Code ile birlikte
+yürütülen proje). İkisi çelişirse `CLAUDE.md` geçerlidir, bu dosyayı da
+ona göre güncelle.
+
+**Her oturumun ilk işi:**
+1. `DURUM.md` dosyasının en üstündeki "0. TAM ŞU AN NEREDE KALDIK"
+   bölümünü oku (dosya ~1500 satır; tamamını okuma, gerekince ara).
+2. `docs/yol-haritasi-dahili.md` içindeki **"BURADAN DEVAM"** bölümünü oku
+   (bu dosya yalnızca bu bilgisayarda var, depoda yok).
+3. Kullanıcıya kısa özet ver ve **tek bir** sonraki adım öner — uzun liste
+   dökme. Plandaki tarihler geçtiyse yeni bir tarih (hafta sonu) öner.
+   Kullanıcı "nerede kaldık?" demeden söyle.
+
+Güncel durum `DURUM.md` §0'da; ayrıntı `docs/yol-haritasi-dahili.md`. Plandaki
+öneriler karar değildir; her adım kullanıcıya sorulur.
+
+---
+
+## Proje
+
+Türkçe bir projedir. Kod yorumları, commit mesajları, belgeler ve
+kullanıcıyla iletişim **Türkçe**dir.
+
+İki ayrı ürün, iki ayrı depo, iki ayrı sürüm:
+
+| | ERP | Fiyat listesi |
+|---|---|---|
+| Depo | `orhaneymur/teknik-erp` (bu klasör) | `orhaneymur/liste-erp` (`~/Desktop/Fiyat Liste`) |
+| İmaj | `since1907/teknikerp-backend` + `-frontend` | `since1907/teknikfiyat` |
+| Helm | `teknikerp` | `teknikfiyat` |
+
+Aynı namespace'te yaşarlar ama bağımsızdır. Aralarındaki tek bağ
+`GET /api/public/fiyat-listesi` ucudur.
+
+Yapı: `backend/` (Node + TypeScript + Prisma + MySQL), `frontend/`,
+`charts/` (Helm), `k8s/`, `tenants/` (müşteri başına ayarlar), `tools/`.
+
+---
+
+## Çalışma düzeni (13 Aralık 2026 kararı — 11 Aralık kuralının yerine)
+
+- **Her işlemden önce "yapayım mı?" diye sor.** Onay olmadan dosya
+  yazma, kurulum (prova dahil), imaj derleme/gönderme, git commit/push,
+  SQL yok. Git commit/push yalnızca kullanıcı isteyince.
+- Canlı veritabanı yalnızca OKUNUR (`prova-kapisi.sh` içindeki
+  `canli-sql`, SELECT yetkili kullanıcı). Canlıya yazan SQL bloklarını
+  kullanıcı kendisi yapıştırır; canlıya agent kurulmaz.
+- `k8s/update-all-tenants.sh` çalıştırma — tüm müşterileri birden günceller.
+- Kullanıcı provada kontrol eder; **canlıya (`shenzhen`) yalnızca kullanıcı
+  alır.** Canlıya kendiliğinden asla dokunma.
+- Prova erişimi: `tools/prova-kapisi.sh` (kurulumu kullanıcıda:
+  `tools/kapi-kur.sh`).
+
+---
+
+## Çalışma kuralları
+
+**Doğrula, tahmin etme.** Bir davranış hakkında konuşmadan önce kodu oku.
+"Muhtemelen şöyledir" deme; ara, gerekiyorsa yerelde çalıştır.
+
+**Canlıya gitmeden önce yerelde dene.** Para veya stok hesabına dokunan
+değişikliklerde yerel MySQL kabı kurup gerçek senaryoyu çalıştır:
+
+```bash
+docker run -d --name erp-test-mysql -e MYSQL_ROOT_PASSWORD=test \
+  -e MYSQL_DATABASE=teknikerp -p 3399:3306 mysql:8.0
+cd backend && export DATABASE_URL="mysql://root:test@127.0.0.1:3399/teknikerp"
+npx prisma db push --url "$DATABASE_URL" --accept-data-loss
+npx tsx prisma/<test-dosyasi>.ts
+```
+
+`mysql:8.0` kullan (8.4 bazı bayrakları reddediyor), `localhost` değil
+`127.0.0.1` yaz (localhost IPv6'ya çözülüyor).
+
+**Sunucu komutları TEK SATIR olmalı.** SSH oturumlarında çok satırlı
+yapıştırma kırpılıyor; 10 Eylül 2026'da yarım çalışan bir `DELETE` bloğu
+veri kaybına yaklaştı. Heredoc yok, backtick yok. Kalıp:
+
+```bash
+kubectl exec -n tenant-shenzhen deploy/teknikerp-mysql -- sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" teknikerp -t -e "SELECT ..."'
+```
+
+Dış tırnak tek, iç tırnak çift, tablo adlarında backtick yok.
+
+**Tehlikeli yetenekleri koda koyma.** Canlı veriyi silebilecek bir yol
+uygulamada bulunmasın. `provaSifirla.ts` içindeki `IZINLI_ORTAMLAR` beyaz
+listesine **`shenzhen` asla eklenmez**, canlı için istisna yolu yazılmaz.
+Canlı sıfırlama gerekirse sunucudan elle SQL ile yapılır.
+
+**Önce prova, sonra canlı.** `shenzhen-test` → `shenzhen`. Sürümleri
+ayrışmışsa bir sonraki sürümde eşitle. Sürümü `/api/version` ile doğrula.
+
+**Sürüm çıkarırken hangi maddenin kimin isteğiyle geldiğini söyle.** Kısa
+bir tablo: `| Sürüm | Madde | Kimin isteği |`. Yaptığın işi `DURUM.md`
+"0." bölümüne işle.
+
+**Gizlilik.** Depo **public**. Şifre, token, sunucu ayrıntısı, müşteri
+verisi commit'lenmez; `*.sql` dökümleri ve `docs/isletme-notlari.html`,
+`docs/yol-haritasi-dahili.md` depoya girmez. Şifre yordamı `SIFRELER.md`'de
+(literal şifre yok).
+
+---
+
+## Belgeler
+
+| Dosya | Ne için |
+|---|---|
+| `DURUM.md` | **Nerede kaldık, sırada ne var** — her oturum önce bu |
+| `docs/yol-haritasi-dahili.md` | Tüm iş listesi, "BURADAN DEVAM" (yerel) |
+| `SAAS.md` | Mimari, çok müşterili yapı, yeni müşteri açma |
+| `SIFRELER.md` | Şifreleri okuma ve değiştirme yordamı |
+| `RUN_LOCAL_AND_PROD.md` | Yerelde ve canlıda çalıştırma |
+| `docs/kullanim-kilavuzu.html` | Müşteriye verilen kılavuz |
+| `NEXT_STEPS.md` | Güncelliğini yitirmiş — kullanma |

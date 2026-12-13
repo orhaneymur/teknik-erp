@@ -271,6 +271,27 @@ export function yolYetkisi(
   method: string,
   yol: string
 ): { alan: Alan; yetki: Yetki } | null {
+  /*
+   * Çöp / kalıcı silme POST ile geliyor. Yöntemden "yaz" türetmek,
+   * satış personeline fiş sildiriyordu (denetim G). Bu yollar her
+   * zaman "sil" ister — matriste yalnız yöneticide var.
+   */
+  if (yol.includes('/trash') || yol.includes('/permanent') || yol.includes('/kalici')) {
+    let alan: Alan = 'satis';
+    if (yol.startsWith('/api/purchases/')) alan = 'alis';
+    else if (yol.startsWith('/api/returns/')) alan = 'iade';
+    else if (yol.startsWith('/api/products')) alan = 'stok';
+    else if (yol.startsWith('/api/customers')) alan = 'musteri';
+    else if (yol.startsWith('/api/sales/')) alan = 'satis';
+    /*
+     * Silinmisleri LISTELEMEK (GET /api/sales/invoices/trash) silme
+     * degildir; okuma yetkisi yeter. Eskiden bu da "sil" istiyordu ve
+     * satis personeli Silinen Islemler ekranini bos goruyordu.
+     */
+    const okuma = method.toUpperCase() === 'GET' || method.toUpperCase() === 'HEAD';
+    return { alan, yetki: okuma ? 'oku' : 'sil' };
+  }
+
   const m = method.toUpperCase();
   for (const kural of KURALLAR) {
     if (!yol.startsWith(kural.onek)) continue;

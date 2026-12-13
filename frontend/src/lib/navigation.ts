@@ -177,7 +177,7 @@ export const menuCategories: MenuCategory[] = [
     icon: FileText,
     items: [
       { id: 'invoices', label: 'Fatura Listesi' },
-      { id: 'deleted-invoices', label: 'Silinen İşlemler', izin: { alan: 'satis', yetki: 'sil' } },
+      { id: 'deleted-invoices', label: 'Silinen İşlemler', izin: { alan: 'satis', yetki: 'oku' } },
     ],
   },
 ];

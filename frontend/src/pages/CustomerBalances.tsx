@@ -128,7 +128,7 @@ function BalanceTable({ customers, variant, emptyMessage, onEdit }: BalanceTable
                     type="button"
                     onClick={() => onEdit(customer)}
                     className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                    title="Limit ve bakiye düzenle"
+                    title="Kredi limiti düzenle"
                   >
                     <Pencil className="h-4 w-4" />
                   </button>
@@ -269,7 +269,7 @@ export default function CustomerBalances() {
         <div>
           <h1 className="page-title">Müşteri Borç / Alacak</h1>
           <p className="text-sm text-slate-500">
-            Borçlu ve alacaklı müşteriler ayrı listelenir — satırda düzenle ile limit ve bakiye
+            Borçlu ve alacaklı müşteriler ayrı listelenir — satırda düzenle ile kredi limiti
             güncellenir
           </p>
         </div>

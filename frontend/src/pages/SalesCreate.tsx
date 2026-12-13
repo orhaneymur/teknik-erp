@@ -168,7 +168,13 @@ function productCostUsd(product: Product) {
   if (product.costPrice > 0) {
     return roundPrice(product.costPrice);
   }
-  return roundPrice(product.priceUsd);
+  /*
+   * Maliyet bilinmiyor: 0 doner, "maliyet alti" uyarisi da calismaz.
+   * Eskiden satis fiyatina dusuyordu; maliyet okuma yetkisi olmayan
+   * rolde (sunucu maliyet alanlarini siler) indirimli her satir
+   * kirmizi "maliyet alti" gorunuyordu.
+   */
+  return 0;
 }
 
 export default function SalesCreate({

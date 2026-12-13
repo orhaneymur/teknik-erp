@@ -69,12 +69,17 @@ type Rapor = {
   toplam: {
     ciro: number;
     maliyet: number;
+    /** Net kar: satis kari - kardan dusulen iadelerin kari */
     kar: number;
+    /** Yalnizca satislarin kari (iade dusulmeden); eski surumde yok */
+    brutKar?: number;
+    /** Kardan dusulen iadelerin kari; eski surumde yok */
+    iadeKari?: number;
     marjYuzde: number;
     iade: number;
     netCiro: number;
   };
-  cinIade: { tutar: number; adet: number };
+  cinIade: { tutar: number; adet: number; karaDahil?: boolean };
   kategoriler: Kirilim[];
   musteriler: Kirilim[];
   urunler: Kirilim[];
@@ -271,9 +276,13 @@ export default function SalesBreakdownReport({ onNotify }: Props) {
               alt={`${data.fisSayisi} fiş · ${data.urunler.length} çeşit ürün`}
             />
             <OzetKutu
-              baslik="Kâr"
+              baslik="Net Kâr"
               deger={formatMoney(data.toplam.kar)}
-              alt={`Marj %${data.toplam.marjYuzde.toFixed(1)}`}
+              alt={
+                data.toplam.iadeKari
+                  ? `Satış ${formatMoney(data.toplam.brutKar ?? 0)} − iade ${formatMoney(data.toplam.iadeKari)} · Marj %${data.toplam.marjYuzde.toFixed(1)}`
+                  : `Marj %${data.toplam.marjYuzde.toFixed(1)}`
+              }
               vurgu={data.toplam.kar >= 0 ? 'iyi' : 'kotu'}
             />
             <OzetKutu
@@ -293,7 +302,10 @@ export default function SalesBreakdownReport({ onNotify }: Props) {
               <p className="mt-1 text-lg font-bold tabular-nums text-sky-900">
                 {formatMoney(data.cinIade.tutar)}
               </p>
-              <p className="text-caption text-sky-600">{data.cinIade.adet} adet</p>
+              <p className="text-caption text-sky-600">
+                {data.cinIade.adet} adet
+                {data.cinIade.karaDahil === false ? ' · kâra dahil değil' : ''}
+              </p>
             </div>
           </div>
 

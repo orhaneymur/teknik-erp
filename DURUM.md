@@ -1,13 +1,46 @@
 # Durum ve Devam Notu
 
-Son güncelleme: **11 Aralık 2026**
+Son güncelleme: **14 Aralık 2026**
 
 Bu belge "nerede kaldık, sırada ne var" sorusunu cevaplar. Yeni bir
 oturuma başlarken önce buraya bak.
 
+**Yeni oturum:** önce aşağıdaki §0, sonra `docs/yol-haritasi-dahili.md`.
+Kural: **her işlemden önce onay** — yazma, kurulum, push, SQL yok.
+
 ---
 
 ## 0. TAM ŞU AN NEREDE KALDIK
+
+> **14 Aralık 2026 — v1.23.3 canlıda.** Canlı ve prova **v1.23.3**
+> (`/api/health` ile görüldü). Çalışma düzeni: her işlemden önce onay;
+> Claude yalnızca provaya kurar, canlıya Orhan alır; canlı veritabanı
+> Claude için salt okunur (`tools/prova-kapisi.sh` → `canli-sql`).
+> Ayrıntılı iş listesi ve müşteri verisi içeren notlar
+> `docs/yol-haritasi-dahili.md`'de (depoda yok).
+>
+> | Sürüm | Madde | Kimin isteği |
+> |---|---|---|
+> | v1.23.0 | Yetki ve güvenlik: satış rolünde maliyet alanları yanıttan silinir, pasif kullanıcı her istekte reddedilir, bcrypt özetiyle giriş kapandı, denetim kaydı (giriş, fiş silme) | Cursor oturumu (12–13 Aralık) |
+> | v1.23.1 | Giriş denemesi sınırı gerçek istemci IP'siyle: `trustProxy` yalnız iç ağ, Cloudflare'dan geliyorsa `CF-Connecting-IP` (`lib/istemciIp.ts`). v1.23.0'daki `trustProxy: true` başlık sahteleyene sınırsız deneme veriyordu | Claude incelemesi (13 Aralık, Orhan "Cursor'u kontrol et") |
+> | v1.23.1 | Maliyet bilinmiyorsa satış ekranı 0 sayar (satış rolünde her indirimli satır kırmızıydı) | Aynı inceleme |
+> | v1.23.1–2 | Silinen İşlemler listesi okuma yetkisiyle açık; kalıcı silme yalnız silme yetkisinde | Aynı inceleme; Orhan provada sayfayı bulamadı |
+> | v1.23.3 | Kâr Raporu ve Satış Kırılımı normal iadeyi kârdan düşer (eskiden hiç düşmüyordu); Çin iadesi `CIN_IADESI_KARA_DAHIL = false` | Orhan (14 Aralık, "geçmiş kâr hesaplarını da dahil edelim") |
+> | v1.23.3 | İade satırı stoğa girdiği katmanın maliyetini taşır; iade fişi düzenlenince katman da izler (yeni satır, adet, Çin/merkez depo) | Claude, inceleme sırasında bulundu |
+>
+> **Geçmiş veri düzeltmesi (14 Aralık, canlıda Orhan çalıştırdı):**
+> `tools/maliyet-duzelt.mjs` ile üretilen SQL — boş satış maliyetleri,
+> iade maliyetleri, katmanı açılmamış alışların farkı sonraki satışlara.
+> Önce prova, sonra canlı; sonuçlar birebir aynı. Geri alma için yedek
+> tablo `maliyet_yedek_20261214`.
+>
+> **Bekleyen:** Çin iadesinin kâra etkisi (müşteri tedarikçiyle görüşüp
+> bildirecek → `CIN_IADESI_KARA_DAHIL`). Giriş sınırı hâlâ kullanıcı
+> başına değil: küme yük dengeleyicisi kaynak IP'yi siliyor; çözüm
+> sunucuda 80/443'ü yalnız Cloudflare'a açmak (karar Orhan'da). Sunucu
+> belleği ~%90 dolu. Kalan veri işleri ve sayım listesi dahili dosyada.
+
+---
 
 > **12 Aralık 2026 — kur farkı.** Orhan sunucuda `KUR_FARKI` 0,20 → **0,10**
 > yaptı. Repoda hâlâ 0,20 durduğu için `helm -f tenants/*.yaml` güncellemesi

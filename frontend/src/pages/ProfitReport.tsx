@@ -97,7 +97,7 @@ export default function ProfitReport() {
         <div className="rounded-2xl bg-white border border-slate-200/80 shadow-sm p-5">
           <div className="flex items-center gap-2 text-slate-500 text-sm mb-2">
             <TrendingUp className="w-4 h-4" />
-            Bu Ay Ciro
+            Bu Ay Ciro (iade düşülmüş)
           </div>
           <p className="page-title">
             {formatMoney(thisMonth.totalRevenue)}
@@ -116,7 +116,7 @@ export default function ProfitReport() {
             {formatMoney(thisMonth.totalProfit)}
           </p>
           <p className="text-emerald-100 text-xs mt-1">
-            Satış fiyatı − maliyet tabanı
+            Satış kârı − iade edilen malın kârı (Çin iadesi hariç)
           </p>
         </div>
 

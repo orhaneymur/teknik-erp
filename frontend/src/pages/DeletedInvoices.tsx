@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
 import { AlertTriangle, Trash2 } from 'lucide-react';
 import CustomerNameLink from '../components/CustomerNameLink';
+import { yetkiVar } from '../lib/yetki';
 import {
   API_BASE,
   formatDate,
@@ -36,6 +37,7 @@ export default function DeletedInvoices({
   const [invoices, setInvoices] = useState<DeletedInvoice[]>([]);
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const kaliciSilebilir = yetkiVar('satis', 'sil');
 
   const notify = useCallback(
     (type: 'success' | 'error', message: string) => onNotify?.(type, message),
@@ -187,6 +189,8 @@ export default function DeletedInvoices({
                       {inv.deletedAt ? formatDate(inv.deletedAt) : '—'}
                     </td>
                     <td className="px-4 py-3 text-right">
+                      {/* Kalici silme yalnizca silme yetkisinde; satis personeli listeyi gorur */}
+                      {kaliciSilebilir ? (
                       <button
                         type="button"
                         onClick={() => void permanentDelete(inv)}
@@ -196,6 +200,9 @@ export default function DeletedInvoices({
                         <Trash2 className="h-3.5 w-3.5" />
                         {deletingId === inv.id ? 'Siliniyor...' : 'Kalıcı Sil'}
                       </button>
+                      ) : (
+                        <span className="text-xs text-slate-300">—</span>
+                      )}
                     </td>
                   </tr>
                 ))}

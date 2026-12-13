@@ -8,6 +8,8 @@
 # parametre olarak VERILEMEZ. Canliya surum kurma / SQL komutu bilerek YOK;
 # canliya gecis elle yapilir (karar: 11 Aralik 2026). Canlidan yalnizca
 # surum, durum ve gunluk okunur; "tazele" canliyi dokum alarak okur.
+# "canli-sql" canli veritabanini SELECT yetkili bir kullaniciyla okur;
+# canliya yazan bir komut bu betige EKLENMEZ.
 #
 # "git pull" de bilerek yok: depodaki betik ve chart degisiklikleri
 # sunucuya elle alinir, yoksa depoya yazan root olarak kod calistirabilirdi.
@@ -39,5 +41,13 @@ case "$KOMUT" in
       && kubectl rollout status deploy/teknikerp-frontend -n "$PROVA" --timeout=300s ;;
   tazele)    bash "$KOK/k8s/prova-tazele.sh" shenzhen </dev/null ;;
   sql)       kubectl exec -i -n "$PROVA" deploy/teknikerp-mysql -- sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot teknikerp -t' ;;
-  *) echo "Komutlar: durum | log [n] | canli-log [n] | surum vX.Y.Z | tazele | sql (<stdin)" >&2; exit 1 ;;
+  canli-sql)
+    # CANLI, SALT OKUNUR (13 Aralik 2026). root DEGIL: "okuyucu" kullanicisinin
+    # MySQL'de yalnizca SELECT yetkisi var; koruma betikte degil veritabaninda.
+    # Sifre sunucuda /root/.canli-okuma (600), depoda yok. Her sorgu 30 sn ile
+    # sinirli — agir bir SELECT canliyi yavaslatmasin.
+    [ -r /root/.canli-okuma ] || { echo "Okuma kullanicisi kurulmamis (/root/.canli-okuma yok)" >&2; exit 1; }
+    kubectl exec -i -n "$CANLI" deploy/teknikerp-mysql -- env MYSQL_PWD="$(cat /root/.canli-okuma)" \
+      mysql -uokuyucu teknikerp -t --init-command="SET SESSION max_execution_time=30000" ;;
+  *) echo "Komutlar: durum | log [n] | canli-log [n] | surum vX.Y.Z | tazele | sql (<stdin) | canli-sql (<stdin, salt okunur)" >&2; exit 1 ;;
 esac

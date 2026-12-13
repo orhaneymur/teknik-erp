@@ -49,6 +49,7 @@ import {
   roundMoney,
 } from './utils/datetime.js';
 import { categoryPrefix, nextSkuForCategory } from './utils/sku.js';
+import { IC_AG_ARALIKLARI, istemciIp } from './lib/istemciIp.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const APP_VERSION = process.env.APP_VERSION ?? 'dev';
@@ -101,7 +102,26 @@ function satirTutari(item: {
  */
 const AKTIF_URUN_FILTRESI = { deletedAt: null } as const;
 
-const app = Fastify({ logger: true });
+type AuthUserPayload = {
+  sub: string;
+  name: string;
+  role: string;
+};
+
+/*
+ * trustProxy yalnizca ic ag atlamalarina (traefik, frontend nginx) guvenir.
+ * "true" verilseydi X-Forwarded-For'un en solu alinirdi ve basligi yazan
+ * herkes giris sinirini atlatirdi. Ayrinti: lib/istemciIp.ts
+ */
+const app = Fastify({ logger: true, trustProxy: IC_AG_ARALIKLARI });
+
+/** onRequest sonrası doldurulur — maliyet gizleme ve denetim için */
+type IstekKimlik = AuthUserPayload & { rol: Rol };
+declare module 'fastify' {
+  interface FastifyRequest {
+    kimlik?: IstekKimlik;
+  }
+}
 
 /** Ortak fiş no: YYMMDDHHmmss — çakışırsa sonraki saniyeye kayar */
 async function generateTimestampInvoiceNo(
@@ -322,6 +342,22 @@ function satirMaliyeti(item: {
   return item.product?.costPrice ?? 0;
 }
 
+/*
+ * Cin iadesi kara dahil mi? (14 Aralik 2026)
+ *
+ * Normal iade: mal stoga geri girer, satisin kari geri alinir -> kardan
+ * duser (iade tutari - iade maliyeti). Cin iadesinde mal arizali, Cin iade
+ * deposuna gider; kara etkisi tedarikcinin parayi/malı geri verip
+ * vermedigine bagli. Musteri tedarikciyle gorusup bildirecek; o zamana
+ * kadar Cin iadesi kari ETKILEMEZ (eski davranis), raporda ayri gorunur.
+ */
+const CIN_IADESI_KARA_DAHIL = false;
+
+/** Bu iade satiri kar hesabinda geri dusulur mu? */
+function kardanDusulenIade(item: { isChinaReturn: boolean }): boolean {
+  return CIN_IADESI_KARA_DAHIL || !item.isChinaReturn;
+}
+
 /* ------------------------------------------------------------------ */
 /* FIFO stok katmanlari                                                */
 /* ------------------------------------------------------------------ */
@@ -474,7 +510,7 @@ async function lotIadeIleGeriKoy(
     customerId?: number | null;
     varsayilanMaliyet: number;
   }
-) {
+): Promise<number> {
   let maliyet: number | null = null;
 
   // 1) Iade dogrudan bir satis kalemine baglanmissa maliyeti oradan
@@ -518,6 +554,8 @@ async function lotIadeIleGeriKoy(
     unitCost: maliyet,
     sourceInvoiceItemId: params.katmanKalemId ?? null,
   });
+  // Iade satirina da yazilir: kar raporu iadeyi bu maliyetle geri dusur
+  return maliyet;
 }
 
 /** Bir urunun bir depodaki katmanlarinin toplam degeri */
@@ -598,6 +636,71 @@ async function satisAdetFarkiKatmani(
  * yeni adet / net fiyata çekilir. Katmandan satış olduysa satılan adedin
  * altına inilemez.
  */
+/**
+ * Iade kalemi duzenlenince (adet ya da Cin/merkez deposu) onun actigi
+ * katman da ayni yere ve adede cekilir. Katmandan mal satilmissa
+ * satilan kismin altina inilmez; kalan sifirin altina dusmez.
+ * Katman hic yoksa (eski kayit) yeni adetle acilir.
+ */
+async function iadeKatmaniniGuncelle(
+  tx: Prisma.TransactionClient,
+  params: {
+    productId: number;
+    kalemId: number;
+    eskiAdet: number;
+    yeniAdet: number;
+    yeniDepoId: number;
+    birimMaliyet: number | null;
+    customerId: number;
+  }
+) {
+  const lot = await tx.stockLot.findFirst({
+    where: { sourceInvoiceItemId: params.kalemId },
+    orderBy: { id: 'asc' },
+  });
+
+  if (!lot) {
+    const urun = await tx.product.findUnique({
+      where: { id: params.productId },
+      select: { costPrice: true },
+    });
+    const maliyet =
+      params.birimMaliyet ??
+      (await lotIadeIleGeriKoy(tx, {
+        productId: params.productId,
+        branchId: params.yeniDepoId,
+        quantity: params.yeniAdet,
+        katmanKalemId: params.kalemId,
+        customerId: params.customerId,
+        varsayilanMaliyet: urun?.costPrice ?? 0,
+      }));
+    if (params.birimMaliyet != null) {
+      await lotEkle(tx, {
+        productId: params.productId,
+        branchId: params.yeniDepoId,
+        quantity: params.yeniAdet,
+        unitCost: maliyet,
+        sourceInvoiceItemId: params.kalemId,
+      });
+    } else {
+      await tx.invoiceItem.update({
+        where: { id: params.kalemId },
+        data: { unitCost: maliyet },
+      });
+    }
+    return;
+  }
+
+  const satilmis = Math.max(0, params.eskiAdet - lot.quantity);
+  await tx.stockLot.update({
+    where: { id: lot.id },
+    data: {
+      branchId: params.yeniDepoId,
+      quantity: Math.max(0, params.yeniAdet - satilmis),
+    },
+  });
+}
+
 async function alisKatmaniniGuncelle(
   tx: Prisma.TransactionClient,
   params: {
@@ -2394,6 +2497,30 @@ app.addHook('onRequest', async (request, reply) => {
   }
 
   /*
+   * Pasife alınan personelin jetonu 7 gün geçerli kalıyordu. Her istekte
+   * DB'den isActive okunur; secret admin (sub sayı değil) atlanır.
+   */
+  const personelId = Number(payload.sub);
+  if (Number.isFinite(personelId) && personelId > 0) {
+    const personel = await prisma.user.findUnique({
+      where: { id: personelId },
+      select: { isActive: true, role: true, name: true },
+    });
+    if (!personel || personel.isActive === false) {
+      return reply.status(401).send({
+        success: false,
+        message: 'Oturum sona erdi. Kullanıcı pasife alınmış olabilir.',
+        errors: null,
+      });
+    }
+    payload = {
+      sub: String(personelId),
+      name: personel.name,
+      role: rolCoz(personel.role),
+    };
+  }
+
+  /*
    * ROL KONTROLU — tek zorlama noktasi.
    *
    * Ekranda dugmeyi gizlemek koruma DEGILDIR: 7 Eylul 2026'da 62 ucun
@@ -2405,6 +2532,7 @@ app.addHook('onRequest', async (request, reply) => {
    * eklenip yetki tablosuna yazilmazsa sessizce herkese acilmaz.
    */
   const rol = rolCoz(payload.role);
+  request.kimlik = { ...payload, rol };
   const gereken = yolYetkisi(request.method, yol);
 
   if (!gereken) {
@@ -2429,6 +2557,47 @@ app.addHook('onRequest', async (request, reply) => {
     });
   }
 });
+
+/**
+ * Maliyet alanını yanıt gövdesinden siler. Satış personeli ürün listesi
+ * ve fiş detayında costPrice / unitCost görüyordu (denetim I / I2).
+ */
+function maliyetAlanlariniSil(deger: unknown): unknown {
+  if (Array.isArray(deger)) return deger.map(maliyetAlanlariniSil);
+  if (!deger || typeof deger !== 'object') return deger;
+  const kaynak = deger as Record<string, unknown>;
+  const hedef: Record<string, unknown> = {};
+  for (const [anahtar, deger2] of Object.entries(kaynak)) {
+    if (
+      anahtar === 'costPrice' ||
+      anahtar === 'unitCost' ||
+      anahtar === 'rbmPrice' ||
+      anahtar === 'costUsd' ||
+      anahtar === 'stockValue'
+    ) {
+      continue;
+    }
+    hedef[anahtar] = maliyetAlanlariniSil(deger2);
+  }
+  return hedef;
+}
+
+app.addHook('onSend', async (request, reply, payload) => {
+  const rol = request.kimlik?.rol;
+  if (!rol || yetkiliMi(rol, 'maliyet', 'oku')) return payload;
+  if (typeof payload !== 'string') return payload;
+  const tip = reply.getHeader('content-type');
+  const tipMetin = Array.isArray(tip) ? tip[0] : tip;
+  if (typeof tipMetin === 'string' && !tipMetin.includes('application/json')) {
+    return payload;
+  }
+  try {
+    const parsed = JSON.parse(payload);
+    return JSON.stringify(maliyetAlanlariniSil(parsed));
+  } catch {
+    return payload;
+  }
+});
 app.register(multipart, { limits: { fileSize: 50 * 1024 * 1024 } });
 
 // Yönetici girişi de müşteri başına farklı. ADMIN_PASSWORD_HASH tercih edilir
@@ -2447,18 +2616,60 @@ if (!ADMIN_BCRYPT_HASH && process.env.NODE_ENV === 'production') {
   process.exit(1);
 }
 
-type AuthUserPayload = {
-  sub: string;
-  name: string;
-  role: string;
-};
-
 async function issueAuthToken(
   reply: { jwtSign: (payload: AuthUserPayload, options?: { expiresIn: string }) => Promise<string> },
   user: AuthUserPayload
 ) {
   const token = await reply.jwtSign(user, { expiresIn: '7d' });
   return token;
+}
+
+/** İşlem geçmişi — tablo vardı, hiç yazılmıyordu (denetim R). */
+async function denetimYaz(params: {
+  userId?: number | null;
+  userName: string;
+  userRole: string;
+  action: string;
+  entity?: string | null;
+  entityId?: string | null;
+  summary: string;
+  ip?: string | null;
+  oncesi?: string | null;
+  sonrasi?: string | null;
+}) {
+  try {
+    await prisma.auditLog.create({
+      data: {
+        userId: params.userId ?? null,
+        userName: params.userName,
+        userRole: params.userRole,
+        action: params.action,
+        entity: params.entity ?? null,
+        entityId: params.entityId ?? null,
+        summary: params.summary,
+        ip: params.ip ?? null,
+        oncesi: params.oncesi ?? null,
+        sonrasi: params.sonrasi ?? null,
+      },
+    });
+  } catch (err) {
+    app.log.warn({ err }, '[denetim] yazılamadı');
+  }
+}
+
+function istektenKimlik(request: {
+  kimlik?: IstekKimlik;
+  ip?: string;
+  headers: Record<string, string | string[] | undefined>;
+}) {
+  const k = request.kimlik;
+  const userId = k ? Number(k.sub) : NaN;
+  return {
+    userId: Number.isFinite(userId) && userId > 0 ? userId : null,
+    userName: k?.name ?? 'bilinmiyor',
+    userRole: k?.rol ?? 'bilinmiyor',
+    ip: istemciIp(request),
+  };
 }
 
 app.post<{ Body: { username: string; password: string } }>(
@@ -2468,6 +2679,9 @@ app.post<{ Body: { username: string; password: string } }>(
       rateLimit: {
         max: 10,
         timeWindow: '1 minute',
+        // Varsayilan anahtar request.ip; Cloudflare'dan gelende bu
+        // Cloudflare'in adresi olur ve kullanicilar birbirini kilitler.
+        keyGenerator: (request) => istemciIp(request),
       },
     },
   },
@@ -2483,12 +2697,21 @@ app.post<{ Body: { username: string; password: string } }>(
       });
     }
 
+    const girisIp = istemciIp(request);
+
     if (trimmedUsername === ADMIN_USERNAME && ADMIN_BCRYPT_HASH) {
       if (bcrypt.compareSync(password, ADMIN_BCRYPT_HASH)) {
         const token = await issueAuthToken(reply, {
           sub: ADMIN_USERNAME,
           name: TENANT_NAME,
           role: 'admin',
+        });
+        await denetimYaz({
+          userName: TENANT_NAME,
+          userRole: 'admin',
+          action: 'GIRIS',
+          summary: `Yönetici girişi (${ADMIN_USERNAME})`,
+          ip: girisIp,
         });
         return {
           success: true,
@@ -2527,18 +2750,37 @@ app.post<{ Body: { username: string; password: string } }>(
 
     if (dbUser) {
       const stored = dbUser.password;
-      const validPassword =
-        stored.startsWith('$2') && bcrypt.compareSync(password, stored)
-          ? true
-          : stored === password;
+      let validPassword = false;
+      /*
+       * bcrypt özeti ile giriş (stored === password) KAPALI.
+       * Özet $2 ile başlıyorsa yalnız compare. Eski düz metin kayıt
+       * bir kez kabul edilip hash'lenir — hash metnini şifre sanmak
+       * artık işe yaramaz.
+       */
+      if (stored.startsWith('$2')) {
+        validPassword = bcrypt.compareSync(password, stored);
+      } else if (stored === password) {
+        validPassword = true;
+        await prisma.user.update({
+          where: { id: dbUser.id },
+          data: { password: bcrypt.hashSync(password, 10) },
+        });
+      }
 
       if (validPassword) {
+        const rol = rolCoz(dbUser.role);
         const token = await issueAuthToken(reply, {
           sub: String(dbUser.id),
           name: dbUser.name,
-          /* Eski "staff" degeri jetona oldugu gibi yazilmaz; rolCoz onu
-             "satis"a cevirir ve tanimadigini en kisitli role duser. */
-          role: rolCoz(dbUser.role),
+          role: rol,
+        });
+        await denetimYaz({
+          userId: dbUser.id,
+          userName: dbUser.name,
+          userRole: rol,
+          action: 'GIRIS',
+          summary: `Personel girişi (${dbUser.email})`,
+          ip: girisIp,
         });
         return {
           success: true,
@@ -2547,7 +2789,7 @@ app.post<{ Body: { username: string; password: string } }>(
             user: {
               username: dbUser.email,
               name: dbUser.name,
-              role: rolCoz(dbUser.role),
+              role: rol,
             },
           },
           message: 'Giriş başarılı.',
@@ -2565,7 +2807,26 @@ app.post<{ Body: { username: string; password: string } }>(
 
 app.get('/api/auth/me', async (request, reply) => {
   try {
-    const payload = await request.jwtVerify<AuthUserPayload>();
+    let payload = await request.jwtVerify<AuthUserPayload>();
+    const personelId = Number(payload.sub);
+    if (Number.isFinite(personelId) && personelId > 0) {
+      const personel = await prisma.user.findUnique({
+        where: { id: personelId },
+        select: { isActive: true, role: true, name: true, email: true },
+      });
+      if (!personel || personel.isActive === false) {
+        return reply.status(401).send({
+          success: false,
+          message: 'Oturum sona erdi. Kullanıcı pasife alınmış olabilir.',
+          errors: null,
+        });
+      }
+      payload = {
+        sub: personel.email,
+        name: personel.name,
+        role: rolCoz(personel.role),
+      };
+    }
     const rol = rolCoz(payload.role);
     /*
      * YETKI MATRISI SUNUCUDAN GIDER. Arayuz kendi kopyasini tutmaz:
@@ -3150,6 +3411,15 @@ app.post<{ Params: { id: string } }>(
         });
       });
 
+      const kim = istektenKimlik(request);
+      await denetimYaz({
+        ...kim,
+        action: 'FATURA_SIL',
+        entity: 'Invoice',
+        entityId: String(trashed.id),
+        summary: `${trashed.invoiceNo} çöpe alındı (${trashed.type})`,
+      });
+
       return {
         success: true,
         data: trashed,
@@ -3585,6 +3855,21 @@ app.put<{
             );
           }
 
+          if (
+            existing.type === 'IADE' &&
+            (nextQty !== current.quantity || nextChinaReturn !== current.isChinaReturn)
+          ) {
+            await iadeKatmaniniGuncelle(tx, {
+              productId: current.productId,
+              kalemId: current.id,
+              eskiAdet: current.quantity,
+              yeniAdet: nextQty,
+              yeniDepoId: depotForReturnItem(nextChinaReturn),
+              birimMaliyet: current.unitCost,
+              customerId: nextCustomerId,
+            });
+          }
+
           const lineTotal = roundMoney(
             calcLineTotalTl({
               productId: current.productId,
@@ -3690,6 +3975,24 @@ app.put<{
               quantity: nextQty,
               unitCost: netAlisBirimMaliyet(nextUnitPrice, nextDiscount),
               sourceInvoiceItemId: yeniKalem.id,
+            });
+          } else if (existing.type === 'IADE') {
+            /*
+             * Duzenlemede eklenen iade satiri da katman acar ve maliyetini
+             * tasir. Eskiden stok artiyor, katman acilmiyordu (alis ve
+             * satistaki v1.22.43 hatasinin iade karsiligi).
+             */
+            const iadeMaliyeti = await lotIadeIleGeriKoy(tx, {
+              productId,
+              branchId: depotForReturnItem(newChinaReturn),
+              quantity: nextQty,
+              katmanKalemId: yeniKalem.id,
+              customerId: nextCustomerId,
+              varsayilanMaliyet: product.costPrice,
+            });
+            await tx.invoiceItem.update({
+              where: { id: yeniKalem.id },
+              data: { unitCost: iadeMaliyeti },
             });
           }
         }
@@ -5409,7 +5712,7 @@ app.post<{
           select: { costPrice: true },
         });
 
-        await lotIadeIleGeriKoy(tx, {
+        const iadeMaliyeti = await lotIadeIleGeriKoy(tx, {
           productId: kalem.productId,
           branchId: stockBranchId,
           quantity: kalem.quantity,
@@ -5417,6 +5720,11 @@ app.post<{
           katmanKalemId: kalem.id,
           customerId: createdInvoice.customerId,
           varsayilanMaliyet: urun?.costPrice ?? 0,
+        });
+        // Kar raporu iadeyi, stoga girdigi bu maliyetle geri duser
+        await tx.invoiceItem.update({
+          where: { id: kalem.id },
+          data: { unitCost: iadeMaliyeti },
         });
       }
 
@@ -5619,7 +5927,7 @@ app.post<{
           select: { costPrice: true },
         });
 
-        await lotIadeIleGeriKoy(tx, {
+        const iadeMaliyeti = await lotIadeIleGeriKoy(tx, {
           productId: kalem.productId,
           branchId: stockBranchId,
           quantity: kalem.quantity,
@@ -5627,6 +5935,11 @@ app.post<{
           katmanKalemId: kalem.id,
           customerId: createdInvoice.customerId,
           varsayilanMaliyet: urun?.costPrice ?? 0,
+        });
+        // Kar raporu iadeyi, stoga girdigi bu maliyetle geri duser
+        await tx.invoiceItem.update({
+          where: { id: kalem.id },
+          data: { unitCost: iadeMaliyeti },
         });
       }
 
@@ -7124,6 +7437,8 @@ app.get<{ Querystring: { from?: string; to?: string } }>(
     let toplamIade = 0;
     let cinIadeToplam = 0;
     let cinIadeAdet = 0;
+    let kardanIadeTutari = 0;
+    let kardanIadeMaliyeti = 0;
 
     const ekle = (
       harita: Map<number, Kirilim>,
@@ -7230,6 +7545,47 @@ app.get<{ Querystring: { from?: string; to?: string } }>(
         fis.kar = fis.tutar - fis.maliyet;
       } else {
         toplamIade += tutar;
+
+        /*
+         * Kardan dusulen iade (normal iade; Cin iadesi karara bagli):
+         * kategori, musteri ve urun satirlarinda ciro ve maliyetten duser,
+         * boylece satir kari da netlesir. Adet satilan adet olarak kalir;
+         * urunde iade adedi ayrica gorunur.
+         */
+        if (kardanDusulenIade(item)) {
+          kardanIadeTutari += tutar;
+          kardanIadeMaliyeti += maliyet;
+          ekle(
+            kategoriler,
+            item.product?.categoryId ?? 0,
+            item.product?.category?.name ?? 'Kategorisiz',
+            null,
+            0, -tutar, -maliyet
+          );
+          const iadeMusteri = item.invoice.customer;
+          if (iadeMusteri) {
+            ekle(
+              musteriler, iadeMusteri.id, iadeMusteri.name, iadeMusteri.city,
+              0, -tutar, -maliyet
+            );
+          }
+          const iadeUrunId = item.product?.id ?? 0;
+          let iadeUrunKaydi = urunler.get(iadeUrunId);
+          if (!iadeUrunKaydi) {
+            iadeUrunKaydi = {
+              id: iadeUrunId,
+              ad: item.product?.name ?? 'Silinmiş ürün',
+              ek: item.product?.sku ?? null,
+              adet: 0, ciro: 0, maliyet: 0, kar: 0, faturaSayisi: 0,
+              iadeAdet: 0,
+            };
+            urunler.set(iadeUrunId, iadeUrunKaydi);
+          }
+          iadeUrunKaydi.ciro -= tutar;
+          iadeUrunKaydi.maliyet -= maliyet;
+          iadeUrunKaydi.kar = iadeUrunKaydi.ciro - iadeUrunKaydi.maliyet;
+        }
+
         const musteri = item.invoice.customer;
         if (musteri) {
           ekle(
@@ -7249,7 +7605,14 @@ app.get<{ Querystring: { from?: string; to?: string } }>(
     const sirala = (harita: Map<number, Kirilim>) =>
       [...harita.values()].sort((a, b) => b.ciro - a.ciro);
 
-    const kar = toplamCiro - toplamMaliyet;
+    /*
+     * Kar NET: satis kari - kardan dusulen iadelerin kari. Eskiden iade
+     * hic dusulmuyordu. Marj, iade sonrasi kalan ciroya gore.
+     */
+    const brutKar = toplamCiro - toplamMaliyet;
+    const iadeKari = kardanIadeTutari - kardanIadeMaliyeti;
+    const kar = brutKar - iadeKari;
+    const karaEsasCiro = toplamCiro - kardanIadeTutari;
 
     return {
       success: true,
@@ -7257,13 +7620,19 @@ app.get<{ Querystring: { from?: string; to?: string } }>(
         aralik: { from: from.toISOString(), to: toEnd.toISOString() },
         toplam: {
           ciro: toplamCiro,
-          maliyet: toplamMaliyet,
+          maliyet: toplamMaliyet - kardanIadeMaliyeti,
           kar,
-          marjYuzde: toplamCiro > 0 ? (kar / toplamCiro) * 100 : 0,
+          brutKar,
+          iadeKari,
+          marjYuzde: karaEsasCiro > 0 ? (kar / karaEsasCiro) * 100 : 0,
           iade: toplamIade,
           netCiro: toplamCiro - toplamIade,
         },
-        cinIade: { tutar: cinIadeToplam, adet: cinIadeAdet },
+        cinIade: {
+          tutar: cinIadeToplam,
+          adet: cinIadeAdet,
+          karaDahil: CIN_IADESI_KARA_DAHIL,
+        },
         kategoriler: sirala(kategoriler),
         musteriler: sirala(musteriler),
         urunler: sirala(urunler),
@@ -7284,21 +7653,31 @@ app.get('/api/reports/profit', async () => {
   /*
    * Silinmis fisler ve teslim bekleyen on siparisler haric (15 Eylul 2026'ya
    * kadar ikisi de sayiliyordu). Satir tutari iskontolu (`satirTutari`).
-   * Iadeler bu raporda YOK — Satis Kirilimi'nde ayri gosterilir.
+   *
+   * Iadeler (14 Aralik 2026): normal iade satisin karini geri alir; iade
+   * tutari ciro ve kardan, iade maliyeti maliyetten duser. Eskiden iadeler
+   * bu raporda hic yoktu ve iade edilen malin kari kar sayiliyordu. Cin
+   * iadesi CIN_IADESI_KARA_DAHIL kararina bagli.
    */
-  const invoiceItems = await prisma.invoiceItem.findMany({
+  const tumKalemler = await prisma.invoiceItem.findMany({
     where: {
-      invoice: { type: 'SATIS', ...SATIS_RAKAMI_FILTER },
+      invoice: { type: { in: ['SATIS', 'IADE'] }, ...SATIS_RAKAMI_FILTER },
     },
     include: {
       product: {
         select: { id: true, sku: true, name: true, costPrice: true, priceTl: true },
       },
       invoice: {
-        select: { createdAt: true, customerId: true },
+        select: { createdAt: true, customerId: true, type: true },
       },
     },
   });
+  const invoiceItems = tumKalemler.filter(
+    (item) => item.invoice.type === 'SATIS' || kardanDusulenIade(item)
+  );
+  /** Satis +1, kardan dusulen iade -1 */
+  const isaret = (item: (typeof invoiceItems)[number]) =>
+    item.invoice.type === 'IADE' ? -1 : 1;
 
   type ProductProfit = {
     productId: number;
@@ -7320,11 +7699,14 @@ app.get('/api/reports/profit', async () => {
     let totalRevenue = 0;
     let totalProfit = 0;
 
+    let itemCount = 0;
+
     for (const item of items) {
-      const revenue = satirTutari(item);
-      const profit = revenue - satirMaliyeti(item) * item.quantity;
+      const revenue = isaret(item) * satirTutari(item);
+      const profit = revenue - isaret(item) * satirMaliyeti(item) * item.quantity;
       totalRevenue += revenue;
       totalProfit += profit;
+      if (item.invoice.type === 'SATIS') itemCount += 1;
     }
 
     const profitMarginPercent =
@@ -7334,7 +7716,7 @@ app.get('/api/reports/profit', async () => {
       totalRevenue,
       totalProfit,
       profitMarginPercent,
-      itemCount: items.length,
+      itemCount,
     };
   };
 
@@ -7345,12 +7727,13 @@ app.get('/api/reports/profit', async () => {
   const productMap = new Map<number, ProductProfit>();
 
   for (const item of monthItems) {
-    const revenue = satirTutari(item);
-    const profit = revenue - satirMaliyeti(item) * item.quantity;
+    const revenue = isaret(item) * satirTutari(item);
+    const profit = revenue - isaret(item) * satirMaliyeti(item) * item.quantity;
+    const adet = isaret(item) * item.quantity;
 
     const existing = productMap.get(item.productId);
     if (existing) {
-      existing.quantitySold += item.quantity;
+      existing.quantitySold += adet;
       existing.revenue += revenue;
       existing.profit += profit;
     } else {
@@ -7358,7 +7741,7 @@ app.get('/api/reports/profit', async () => {
         productId: item.productId,
         sku: item.product.sku,
         name: item.product.name,
-        quantitySold: item.quantity,
+        quantitySold: adet,
         revenue,
         profit,
       });

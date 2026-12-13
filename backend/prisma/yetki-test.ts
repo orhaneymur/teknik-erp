@@ -124,6 +124,10 @@ async function main() {
   kontrol('stok degeri (maliyet) kapali', stokDegeri === 403, `HTTP ${stokDegeri}`);
   const fisSil = await dene(satis, 'DELETE', '/api/sales/invoices/999999');
   kontrol('fis silme kapali', fisSil === 403, `HTTP ${fisSil}`);
+  const copSil = await dene(satis, 'POST', '/api/sales/invoices/999999/trash');
+  kontrol('fisi cope atma kapali', copSil === 403, `HTTP ${copSil}`);
+  const kaliciSil = await dene(satis, 'DELETE', '/api/sales/invoices/999999/permanent');
+  kontrol('kalici silme kapali', kaliciSil === 403, `HTTP ${kaliciSil}`);
   const ayar = await dene(satis, 'POST', '/api/settings/safe', { name: 'Olmaz', branchId: 1 });
   kontrol('kasa tanimi acma kapali', ayar === 403, `HTTP ${ayar}`);
   const alis = await dene(satis, 'POST', '/api/purchases/store', {});
@@ -136,6 +140,8 @@ async function main() {
   kontrol('musteri listesi okunur', musteriOku === 200, `HTTP ${musteriOku}`);
   const tahsilatOku = await dene(satis, 'GET', '/api/customers/payments');
   kontrol('tahsilat listesi okunur', tahsilatOku === 200, `HTTP ${tahsilatOku}`);
+  const copListe = await dene(satis, 'GET', '/api/sales/invoices/trash');
+  kontrol('silinen islemler listesi okunur', copListe === 200, `HTTP ${copListe}`);
 
   // ── 3. Tanım listeleri her role açık (ekranlar boş açılmasın) ────────
   console.log('\n[3] Tanim listeleri — operasyon ekranlari icin sart');
