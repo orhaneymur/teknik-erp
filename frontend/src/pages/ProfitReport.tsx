@@ -8,6 +8,11 @@ type PeriodStats = {
   totalProfit: number;
   profitMarginPercent: number;
   itemCount: number;
+  /** v1.25.0 — donemin giderleri (doviz cikisi haric) ve gider sonrasi kar */
+  gider?: number;
+  dovizCikisi?: number;
+  netKar?: number;
+  giderKalemleri?: Array<{ id: number; ad: string; netKardanDus: boolean; tutar: number; adet: number }>;
 };
 
 type ProductProfit = {
@@ -110,7 +115,7 @@ export default function ProfitReport() {
         <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-500 to-green-600 p-5 text-white shadow-lg shadow-emerald-500/30">
           <div className="flex items-center gap-2 text-emerald-100 text-sm mb-2">
             <Trophy className="w-4 h-4" />
-            Net Kâr (Bu Ay)
+            {thisMonth.gider != null ? 'Satış Kârı (Bu Ay)' : 'Net Kâr (Bu Ay)'}
           </div>
           <p className="text-3xl font-bold tracking-tight">
             {formatMoney(thisMonth.totalProfit)}
@@ -138,6 +143,41 @@ export default function ProfitReport() {
           </div>
         </div>
       </div>
+
+      {/* GIDER ve NET KAR (v1.25.0) */}
+      {thisMonth.gider != null && thisMonth.netKar != null && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="rounded-2xl border border-rose-200 bg-rose-50 p-5">
+            <p className="text-sm text-rose-700 mb-2">Gider (Bu Ay)</p>
+            <p className="text-2xl font-bold text-rose-900">− {formatMoney(thisMonth.gider)}</p>
+            <p className="text-xs text-rose-700/80 mt-1">
+              {(thisMonth.giderKalemleri ?? [])
+                .filter((k) => k.netKardanDus)
+                .slice(0, 4)
+                .map((k) => `${k.ad} ${formatMoney(k.tutar)}`)
+                .join(' · ') || 'Bu ay gider yok'}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5">
+            <p className="text-sm text-amber-700 mb-2">Döviz Çıkışı (Bu Ay)</p>
+            <p className="text-2xl font-bold text-amber-900">{formatMoney(thisMonth.dovizCikisi ?? 0)}</p>
+            <p className="text-xs text-amber-700/80 mt-1">Kasadan çıktı · net kârdan düşülmez</p>
+          </div>
+          <div
+            className={`rounded-2xl p-5 text-white shadow-lg ${
+              thisMonth.netKar >= 0
+                ? 'bg-gradient-to-br from-emerald-600 to-teal-700 shadow-emerald-500/30'
+                : 'bg-gradient-to-br from-red-500 to-rose-700 shadow-red-500/30'
+            }`}
+          >
+            <p className="text-sm text-white/80 mb-2">Net Kâr (gider sonrası)</p>
+            <p className="text-3xl font-bold tracking-tight">{formatMoney(thisMonth.netKar)}</p>
+            <p className="text-xs text-white/80 mt-1">
+              Satış kârı {formatMoney(thisMonth.totalProfit)} − gider {formatMoney(thisMonth.gider)}
+            </p>
+          </div>
+        </div>
+      )}
 
       <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-100">

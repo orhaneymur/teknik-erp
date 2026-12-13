@@ -50,6 +50,7 @@ import {
 } from './utils/datetime.js';
 import { categoryPrefix, nextSkuForCategory } from './utils/sku.js';
 import { IC_AG_ARALIKLARI, istemciIp } from './lib/istemciIp.js';
+import { stokHareketiYaz, type StokHareketKaynagi } from './lib/stokHareketi.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const APP_VERSION = process.env.APP_VERSION ?? 'dev';
@@ -1115,6 +1116,65 @@ async function fisBakiyesi(inv: {
   };
 }
 
+/**
+ * Tahsilat / odeme fisinin basildigi "Önceki bakiye / Güncel bakiye"
+ * (v1.24.1). Odeme listesinden yeniden basilan fis BUGUNUN bakiyesini
+ * basiyordu (Orhan, 11 Aralik). fisBakiyesi ile ayni yontem: guncel
+ * bakiyeden geriye gidilir, bu hareketten SONRAKI fis ve odemeler cikarilir.
+ */
+async function odemeBakiyesi(odeme: {
+  id: number;
+  customerId: number;
+  type: string;
+  amount: number;
+  createdAt: Date;
+}): Promise<{ balanceBefore: number; balanceAfter: number }> {
+  const fisEtkisi = (f: { type: string; isPreOrder: boolean; paymentMethod: string; totalAmountTl: number }) =>
+    f.isPreOrder || f.paymentMethod !== 'Cari'
+      ? 0
+      : f.type === 'SATIS'
+        ? f.totalAmountTl
+        : -f.totalAmountTl;
+  // GIRIS: musteri odedi, borcu azalir; CIKIS: biz odedik, borcu artar
+  const odemeEtkisi = (o: { type: string; amount: number }) =>
+    o.type === 'CIKIS' ? o.amount : -o.amount;
+
+  const [musteri, sonrakiFisler, sonrakiOdemeler] = await Promise.all([
+    prisma.customer.findUnique({ where: { id: odeme.customerId }, select: { balance: true } }),
+    prisma.invoice.findMany({
+      where: {
+        customerId: odeme.customerId,
+        ...ACTIVE_INVOICE_FILTER,
+        createdAt: { gt: odeme.createdAt },
+      },
+      select: { type: true, isPreOrder: true, paymentMethod: true, totalAmountTl: true },
+    }),
+    prisma.transaction.findMany({
+      where: {
+        customerId: odeme.customerId,
+        id: { not: odeme.id },
+        OR: [
+          { createdAt: { gt: odeme.createdAt } },
+          { createdAt: odeme.createdAt, id: { gt: odeme.id } },
+        ],
+      },
+      select: { type: true, amount: true, receiptNo: true, description: true },
+    }),
+  ]);
+
+  let sonra = musteri?.balance ?? 0;
+  for (const f of sonrakiFisler) sonra -= fisEtkisi(f);
+  for (const o of sonrakiOdemeler) {
+    // Fisin kendi kasa hareketi cariye dokunmaz (ekstredeki ayni olcut)
+    if (!o.receiptNo && /^\d{12}\b/.test(o.description)) continue;
+    sonra -= odemeEtkisi(o);
+  }
+  return {
+    balanceBefore: roundMoney(sonra - odemeEtkisi(odeme)),
+    balanceAfter: roundMoney(sonra),
+  };
+}
+
 async function getReturnedQtyMap(
   sourceItemIds: number[]
 ): Promise<Map<number, number>> {
@@ -1290,6 +1350,9 @@ async function getRecentSoldProducts(
     merkezDepoQuantity: number;
   }> = [];
 
+  const sonSatilanMaliyetleri = await fifoMaliyetHaritasi([
+    ...new Set(items.map((item) => item.productId)),
+  ]);
   for (const item of items) {
     if (seen.has(item.productId)) continue;
     seen.add(item.productId);
@@ -1306,7 +1369,8 @@ async function getRecentSoldProducts(
       barcode: product.barcode,
       name: product.name,
       costPrice: toFloat(product.costPrice),
-      costUsd: toFloat(product.costPrice) / rate,
+      // Maliyet zaten dolar; eskiden bir de kura bolunuyordu (v1.24.1)
+      costUsd: sonSatilanMaliyetleri.get(product.id) ?? toFloat(product.costPrice),
       priceTl: toFloat(product.priceTl),
       priceUsd,
       lastSoldPrice,
@@ -1404,12 +1468,51 @@ type ProductSearchRow = {
   }>;
 };
 
+/**
+ * F8 "Maliyet" sutunu icin urun basina GERCEK maliyet (v1.24.1).
+ *
+ * Eskiden yeni fiste urun kartindaki elle girilmis rakam gorunuyordu; alis
+ * yapilinca o rakam degismedigi icin F8 yanlis maliyet gosteriyordu (Orhan,
+ * 11 Aralik). Artik satisin TUKETECEGI maliyet doner:
+ *   1. Merkez depoda FIFO sirasindaki ilk acik katman (satis bunu tuketir)
+ *   2. Acik katman yoksa (stoksuz satis) en son katmanin maliyeti
+ *   3. Hic katman yoksa haritada yer almaz; cagiran kart maliyetine duser
+ * Birden fazla adet satilirsa sonraki katmanlar farkli olabilir; burada
+ * ilk adedin maliyeti gosterilir, fis kaydedilince gercek ortalama yazilir.
+ */
+async function fifoMaliyetHaritasi(productIds: number[]): Promise<Map<number, number>> {
+  const sonuc = new Map<number, number>();
+  if (productIds.length === 0) return sonuc;
+  const lotlar = await prisma.stockLot.findMany({
+    where: {
+      productId: { in: productIds },
+      branch: { name: DEPOT_NAMES.MERKEZ },
+      unitCost: { gt: 0 },
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: { productId: true, quantity: true, unitCost: true },
+  });
+  const sonKatman = new Map<number, number>();
+  for (const lot of lotlar) {
+    sonKatman.set(lot.productId, lot.unitCost);
+    if (lot.quantity > 0 && !sonuc.has(lot.productId)) {
+      sonuc.set(lot.productId, lot.unitCost);
+    }
+  }
+  for (const [productId, maliyet] of sonKatman) {
+    if (!sonuc.has(productId)) sonuc.set(productId, maliyet);
+  }
+  return sonuc;
+}
+
 function mapProductSearchExtras(
   product: ProductSearchRow,
   lastPartyPriceTl: number | null,
-  rate: number
+  rate: number,
+  /** fifoMaliyetHaritasi'ndan; yoksa kart maliyeti */
+  fifoMaliyet?: number
 ) {
-  const costUsd = toFloat(product.costPrice);
+  const costUsd = fifoMaliyet ?? toFloat(product.costPrice);
   const priceUsd =
     toFloat(product.priceUsd) > 0 ? toFloat(product.priceUsd) : toFloat(product.priceTl);
   const lastPartyPriceUsd = toPartyPriceUsd(lastPartyPriceTl, priceUsd, rate);
@@ -1678,12 +1781,14 @@ async function searchProductsForF2(options: {
         ? await getLastPartyPriceMap(pageIds, customerId, invoiceType)
         : new Map<number, number>();
 
+    const aramaMaliyetleri = await fifoMaliyetHaritasi(pageIds);
     return {
       data: orderedProducts.map((product) =>
         mapProductSearchExtras(
           product,
           searchPartyPriceMap.get(product.id) ?? null,
-          rate
+          rate,
+          aramaMaliyetleri.get(product.id)
         )
       ),
       totalCount,
@@ -1740,11 +1845,13 @@ async function searchProductsForF2(options: {
         )
       : new Map<number, number>();
 
+  const listeMaliyetleri = await fifoMaliyetHaritasi(allProducts.map((product) => product.id));
   const data = allProducts.map((product) =>
     mapProductSearchExtras(
       product,
       partyPriceMap.get(product.id) ?? null,
-      rate
+      rate,
+      listeMaliyetleri.get(product.id)
     )
   );
 
@@ -2670,6 +2777,24 @@ function istektenKimlik(request: {
     userRole: k?.rol ?? 'bilinmiyor',
     ip: istemciIp(request),
   };
+}
+
+/**
+ * Stok izine (StockMovement) yazilacak kisi. Kullanici kimligi
+ * veritabaninda yoksa (secret ile giren yonetici) userId bos birakilir;
+ * yoksa yabanci anahtar hatasi stok degisikligini de geri alirdi.
+ */
+async function stokKaynagi(
+  request: Parameters<typeof istektenKimlik>[0],
+  ek: { source?: string | null; sourceId?: string | null } = {}
+): Promise<StokHareketKaynagi> {
+  const kim = istektenKimlik(request);
+  let userId = kim.userId;
+  if (userId) {
+    const var_ = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
+    if (!var_) userId = null;
+  }
+  return { userId, userName: kim.userName, source: ek.source ?? null, sourceId: ek.sourceId ?? null };
 }
 
 app.post<{ Body: { username: string; password: string } }>(
@@ -4058,9 +4183,13 @@ app.put<{
           ? await tx.user.findFirst({ where: { name: body.processedBy } })
           : null;
 
+      const duzenlemeAni = new Date();
       return tx.invoice.update({
         where: { id },
         data: {
+          // Ilk duzenleme bir kez yazilir, son duzenleme her kayitta (v1.24.1)
+          firstEditedAt: existing.firstEditedAt ?? duzenlemeAni,
+          lastEditedAt: duzenlemeAni,
           ...(body.paymentMethod !== undefined ? { paymentMethod: body.paymentMethod } : {}),
           ...(body.paymentType !== undefined ? { paymentType: body.paymentType } : {}),
           ...(body.processedBy !== undefined
@@ -4997,6 +5126,25 @@ app.post<{
       errors: null,
     });
   }
+});
+
+/** Yeniden basilan tahsilat fisi icin o anki bakiye (v1.24.1) */
+app.get<{ Params: { id: string } }>('/api/customers/payment/:id/bakiye', async (request, reply) => {
+  const id = Number(request.params.id);
+  if (!Number.isFinite(id) || id <= 0) {
+    return reply.status(400).send({ success: false, message: 'Geçersiz kayıt.', errors: null });
+  }
+  const odeme = await prisma.transaction.findUnique({
+    where: { id },
+    select: { id: true, customerId: true, type: true, amount: true, createdAt: true },
+  });
+  if (!odeme || !odeme.customerId) {
+    return reply.status(404).send({ success: false, message: 'Ödeme kaydı bulunamadı.', errors: null });
+  }
+  return {
+    success: true,
+    data: await odemeBakiyesi({ ...odeme, customerId: odeme.customerId }),
+  };
 });
 
 app.get<{ Querystring: { customerId?: string; page?: string; limit?: string } }>(
@@ -6143,6 +6291,7 @@ app.post<{
       });
     }
 
+    const yeniKartKaynagi = await stokKaynagi(request);
     const product = await prisma.$transaction(async (tx) => {
       const created = await tx.product.create({
         data: {
@@ -6178,6 +6327,14 @@ app.post<{
       // Baslangic adedi fatura olusturmaz; katmani burada acilir ki ilk
       // satista maliyet bulunsun (Excel yuklemesiyle ayni kural)
       await katmanlariStogaEsitle(tx, created.id, merkezDepoId, baslangicStok, costPrice);
+      await stokHareketiYaz(tx, {
+        productId: created.id,
+        branchId: merkezDepoId,
+        tur: 'YENI_KART',
+        once: 0,
+        sonra: baslangicStok,
+        kaynak: yeniKartKaynagi,
+      });
 
       await tx.productStock.create({
         data: {
@@ -6354,6 +6511,12 @@ function excelIsMesaji(result: ImportResult): string {
   if (result.stockZeroed && result.stockZeroed > 0) notes.push(`${result.stockZeroed} faturalı ürün stok=0`);
   if (result.categoriesCreated && result.categoriesCreated > 0) notes.push(`${result.categoriesCreated} yeni kategori`);
   if (result.brandModelsCreated && result.brandModelsCreated > 0) notes.push(`${result.brandModelsCreated} yeni marka/model`);
+  const sd = result.stokDegisimi;
+  if (sd && (sd.artanUrun > 0 || sd.azalanUrun > 0)) {
+    notes.push(
+      `stok: ${sd.artanUrun} üründe +${sd.artanAdet}, ${sd.azalanUrun} üründe −${sd.azalanAdet}`
+    );
+  }
   return `Excel senkron: ${notes.join(', ')}.`;
 }
 
@@ -6400,6 +6563,7 @@ app.post('/api/products/import/excel', async (request, reply) => {
     throw error;
   }
   request.log.info(`[excel ${is.id}] alindi: ${upload.filename}, ${buffer.length} bayt`);
+  const excelKaynagi = await stokKaynagi(request, { source: upload.filename, sourceId: is.id });
 
   // Isi bu istegin disinda baslat; yanit hemen doner
   setImmediate(() => {
@@ -6413,7 +6577,7 @@ app.post('/api/products/import/excel', async (request, reply) => {
         sonLog = Date.now();
         app.log.info(`[excel ${is.id}] ${asama} ${islenen}/${toplam}`);
       }
-    })
+    }, excelKaynagi)
       .then((result) => {
         is.durum = 'bitti';
         is.bitis = Date.now();
@@ -6679,6 +6843,12 @@ app.get<{ Params: { id: string } }>(
       )
       .slice(0, ALTERNATIVES_LIMIT);
 
+    // F8 maliyeti muadilde de gercek (FIFO) maliyet olsun (v1.24.1)
+    const muadilMaliyetleri = await fifoMaliyetHaritasi(matched.map((m) => m.id));
+    for (const m of matched) {
+      m.costUsd = muadilMaliyetleri.get(m.id) ?? m.costUsd;
+    }
+
     return {
       success: true,
       data: matched,
@@ -6865,6 +7035,7 @@ app.put<{
     });
   }
 
+  const elleKaynagi = await stokKaynagi(request);
   try {
     const product = await prisma.$transaction(async (tx) => {
       const existing = await tx.product.findUnique({ where: { id } });
@@ -6891,6 +7062,14 @@ app.put<{
           productId_branchId: { productId: id, branchId },
         };
         const current = await tx.productStock.findUnique({ where: stockKey });
+        await stokHareketiYaz(tx, {
+          productId: id,
+          branchId,
+          tur: 'ELLE',
+          once: current ? Number(current.quantity) : 0,
+          sonra: quantity,
+          kaynak: elleKaynagi,
+        });
 
         if (current) {
           await tx.productStock.update({
@@ -7126,13 +7305,20 @@ app.post<{
 }>('/api/products/stock-movement', async (request, reply) => {
   const { productId, fromBranchId, toBranchId, quantity } = request.body;
 
-  if (!productId || !toBranchId || !quantity || quantity <= 0) {
+  /*
+   * Kaynak depo ZORUNLU (v1.24.0). Eskiden verilmezse hedef depoya hic
+   * yoktan stok ekleniyordu; arayuz her zaman kaynak gonderiyor.
+   */
+  if (!productId || !fromBranchId || !toBranchId || !quantity || quantity <= 0) {
     return reply.status(400).send({
       success: false,
       message: 'Eksik veya geçersiz stok hareketi bilgileri.',
       errors: null,
     });
   }
+  const transferKaynagi = await stokKaynagi(request, {
+    sourceId: `transfer-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+  });
 
   if (fromBranchId && fromBranchId === toBranchId) {
     return reply.status(400).send({
@@ -7190,6 +7376,14 @@ app.post<{
           },
           data: { quantity: { decrement: quantity } },
         });
+        await stokHareketiYaz(tx, {
+          productId,
+          branchId: fromBranchId,
+          tur: 'TRANSFER_CIKIS',
+          once: Number(sourceStock.quantity),
+          sonra: Number(sourceStock.quantity) - quantity,
+          kaynak: transferKaynagi,
+        });
 
         const birim = await lotTuket(tx, {
           productId,
@@ -7212,6 +7406,16 @@ app.post<{
             branchId: toBranchId,
           },
         },
+      });
+
+      const hedefOnce = destStock ? Number(destStock.quantity) : 0;
+      await stokHareketiYaz(tx, {
+        productId,
+        branchId: toBranchId,
+        tur: 'TRANSFER_GIRIS',
+        once: hedefOnce,
+        sonra: hedefOnce + quantity,
+        kaynak: transferKaynagi,
       });
 
       if (destStock) {
@@ -7614,10 +7818,22 @@ app.get<{ Querystring: { from?: string; to?: string } }>(
     const kar = brutKar - iadeKari;
     const karaEsasCiro = toplamCiro - kardanIadeTutari;
 
+    /*
+     * Giderler (v1.25.0): ayni tarih araligindaki giderler kendi tarihine
+     * gore sayilir; Net kar = kar - gider. Doviz cikisi listede gorunur ama
+     * net kardan dusulmez. Giderler kasa bilgisidir: kasa okuma yetkisi
+     * olmayan rol bu alani almaz.
+     */
+    const rol = request.kimlik?.rol;
+    const gider = !rol || yetkiliMi(rol, 'kasa', 'oku') ? await giderOzeti(from, toEnd) : null;
+
     return {
       success: true,
       data: {
         aralik: { from: from.toISOString(), to: toEnd.toISOString() },
+        gider: gider
+          ? { ...gider, netKar: roundMoney(kar - gider.toplam) }
+          : null,
         toplam: {
           ciro: toplamCiro,
           maliyet: toplamMaliyet - kardanIadeMaliyeti,
@@ -7755,11 +7971,24 @@ app.get('/api/reports/profit', async () => {
       profitMarginPercent: p.revenue > 0 ? (p.profit / p.revenue) * 100 : 0,
     }));
 
+  // Giderler (v1.25.0): net kar = kar - gider (doviz cikisi haric)
+  const [ayGideri, tumGider] = await Promise.all([
+    giderOzeti(startOfMonth, now),
+    giderOzeti(new Date(2000, 0, 1), now),
+  ]);
+  const netli = (p: PeriodStats, g: GiderOzeti) => ({
+    ...p,
+    gider: g.toplam,
+    dovizCikisi: g.karaDahilOlmayan,
+    netKar: roundMoney(p.totalProfit - g.toplam),
+    giderKalemleri: g.kalemler,
+  });
+
   return {
     success: true,
     data: {
-      thisMonth: calcPeriod(monthItems),
-      allTime: calcPeriod(invoiceItems),
+      thisMonth: netli(calcPeriod(monthItems), ayGideri),
+      allTime: netli(calcPeriod(invoiceItems), tumGider),
       topProducts,
     },
     message: 'Profit report retrieved successfully.',
@@ -8431,22 +8660,50 @@ app.get<{
               });
               return rows[0]?._sum.quantity ?? 0;
             };
-            const [alis, iade, satis] = await Promise.all([
+            const kayitli = async (delta: Prisma.FloatFilter) => {
+              if (!merkezDepo) return 0;
+              const r = await prisma.stockMovement.aggregate({
+                where: { productId: parsedProductId, branchId: merkezDepo.id, delta },
+                _sum: { delta: true },
+              });
+              return r._sum.delta ?? 0;
+            };
+            const [alis, iade, satis, kayitliGiris, kayitliDusum] = await Promise.all([
               toplam({ invoice: { type: 'ALIS', deletedAt: null } }),
               // Cin iadesi CIN_IADE_DEPO'ya gider, merkez stoguna girmez
               toplam({ isChinaReturn: false, invoice: { type: 'IADE', deletedAt: null } }),
               toplam({ invoice: { type: 'SATIS', ...SATIS_RAKAMI_FILTER } }),
+              // Fis disi kayitli degisiklikler (v1.24.0): Excel, elle, transfer
+              kayitli({ gt: 0 }),
+              kayitli({ lt: 0 }).then((x) => -x),
             ]);
-            return { alis, iade, satis };
+            return { alis, iade, satis, kayitliGiris, kayitliDusum };
           })()
         : Promise.resolve(null);
 
-    const [items, totalCount, stokUrunleri, urunToplam] = await Promise.all([
+    /*
+     * Fis disi stok degisiklikleri (v1.24.0) fis satirlariyla AYNI listede,
+     * tarih sirasiyla gosterilir. Iki kaynak ayri tablolarda oldugu icin
+     * sayfa su sekilde kurulur: her ikisinden de ilk (skip + limit) kayit
+     * alinir, tarihe gore birlestirilir, istenen dilim kesilir.
+     * Musteri suzgecinde stok kayitlari gosterilmez (musterisi yoktur).
+     */
+    const stokHareketiWhere: Prisma.StockMovementWhereInput | null =
+      parsedCustomerId && Number.isFinite(parsedCustomerId) && parsedCustomerId > 0
+        ? null
+        : parsedProductId && Number.isFinite(parsedProductId) && parsedProductId > 0
+          ? { productId: parsedProductId }
+          : search?.trim()
+            ? { product: buildProductSearchWhere(search.trim()) }
+            : {};
+    const ilkN = pagination.skip + pagination.limit;
+
+    const [items, totalCount, stokUrunleri, urunToplam, stokHareketleri, stokHareketSayisi] = await Promise.all([
       prisma.invoiceItem.findMany({
         where: itemWhere,
-        orderBy: { invoice: { createdAt: 'desc' } },
-        take: pagination.limit,
-        skip: pagination.skip,
+        orderBy: [{ invoice: { createdAt: 'desc' } }, { id: 'desc' }],
+        take: stokHareketiWhere ? ilkN : pagination.limit,
+        skip: stokHareketiWhere ? 0 : pagination.skip,
         include: {
           product: { select: { id: true, sku: true, name: true, barcode: true } },
           invoice: {
@@ -8472,6 +8729,18 @@ app.get<{
       prisma.invoiceItem.count({ where: itemWhere }),
       stokOzetiSorgusu,
       urunToplamSorgusu,
+      stokHareketiWhere
+        ? prisma.stockMovement.findMany({
+            where: stokHareketiWhere,
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            take: ilkN,
+            include: {
+              product: { select: { id: true, sku: true, name: true, barcode: true } },
+              branch: { select: { id: true, name: true } },
+            },
+          })
+        : Promise.resolve([]),
+      stokHareketiWhere ? prisma.stockMovement.count({ where: stokHareketiWhere }) : Promise.resolve(0),
     ]);
 
     const stokOzeti = stokUrunleri.map((p) => {
@@ -8488,7 +8757,7 @@ app.get<{
       };
     });
 
-    const data = items.map((item) => {
+    const fisSatirlari = items.map((item) => {
       let direction: 'IN' | 'OUT' = 'IN';
       let depot = merkezDepo?.name ?? 'MERKEZ_DEPO';
       let affectsStock = true;
@@ -8533,8 +8802,51 @@ app.get<{
       };
     });
 
+    const stokSatirlari = stokHareketleri.map((m) => ({
+      kind: 'STOK' as const,
+      // Fis satiri kimlikleriyle carpismasin diye eksi
+      id: -m.id,
+      invoiceId: 0,
+      invoiceItemId: 0,
+      product: m.product,
+      quantity: Math.abs(m.delta),
+      unitPrice: 0,
+      discountPercent: 0,
+      lineTotal: 0,
+      direction: (m.delta >= 0 ? 'IN' : 'OUT') as 'IN' | 'OUT',
+      depot: m.branch.name,
+      affectsStock: true,
+      invoiceNo: '',
+      invoiceType: m.type,
+      isPreOrder: false,
+      paymentMethod: '',
+      paymentType: null,
+      processedBy: m.userName,
+      exchangeRate: 0,
+      invoiceTotalTl: 0,
+      invoiceTotalUsd: 0,
+      customer: null,
+      branch: m.branch,
+      safe: null,
+      createdAt: m.createdAt,
+      stokHareketi: {
+        tur: m.type,
+        once: m.before,
+        sonra: m.after,
+        fark: m.delta,
+        kaynak: m.source,
+        kaynakNo: m.sourceId,
+      },
+    }));
+
+    const data = stokHareketiWhere
+      ? [...fisSatirlari.map((r) => ({ kind: 'FIS' as const, ...r })), ...stokSatirlari]
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+          .slice(pagination.skip, pagination.skip + pagination.limit)
+      : fisSatirlari.map((r) => ({ kind: 'FIS' as const, ...r }));
+
     return {
-      ...buildListResponse(data, totalCount, pagination.limit, pagination.page),
+      ...buildListResponse(data, totalCount + stokHareketSayisi, pagination.limit, pagination.page),
       stokOzeti,
       /*
        * Excel yuklemesi, elle stok duzenleme ve depo transferi fis birakmaz;
@@ -8547,9 +8859,19 @@ app.get<{
       urunToplam: urunToplam
         ? (() => {
             const mevcut = stokOzeti[0]?.merkez ?? 0;
-            const duzeltme = mevcut + urunToplam.satis - urunToplam.alis - urunToplam.iade;
-            const stokGirisi = duzeltme > 0 ? duzeltme : 0;
-            const stokDusumu = duzeltme < 0 ? -duzeltme : 0;
+            const { kayitliGiris, kayitliDusum } = urunToplam;
+            /*
+             * v1.24.0: fis disi degisikliklerin kayitli olanlari ayri sayilir.
+             * Kalan fark, iz tutulmaya baslamadan onceki (kayitsiz) Excel ve
+             * elle degisikliklerdir.
+             */
+            const kayitsiz =
+              mevcut + urunToplam.satis - urunToplam.alis - urunToplam.iade
+              - (kayitliGiris - kayitliDusum);
+            const kayitsizGiris = kayitsiz > 0 ? kayitsiz : 0;
+            const kayitsizDusum = kayitsiz < 0 ? -kayitsiz : 0;
+            const stokGirisi = kayitliGiris + kayitsizGiris;
+            const stokDusumu = kayitliDusum + kayitsizDusum;
             return {
               giris: urunToplam.alis + urunToplam.iade + stokGirisi,
               cikis: urunToplam.satis + stokDusumu,
@@ -8561,6 +8883,10 @@ app.get<{
                 stokGirisi,
                 satis: urunToplam.satis,
                 stokDusumu,
+                kayitliGiris,
+                kayitliDusum,
+                kayitsizGiris,
+                kayitsizDusum,
               },
             };
           })()
@@ -8690,6 +9016,7 @@ type HareketKaynagi =
   | 'IPTAL'
   | 'DUZENLEME'
   | 'ACILIS'
+  | 'GIDER'
   | 'DIGER';
 
 const HAREKET_KAYNAGI_ETIKETI: Record<HareketKaynagi, string> = {
@@ -8702,6 +9029,7 @@ const HAREKET_KAYNAGI_ETIKETI: Record<HareketKaynagi, string> = {
   IPTAL: 'Fiş iptali',
   DUZENLEME: 'Fiş düzenleme farkı',
   ACILIS: 'Açılış / eski sistem aktarımı',
+  GIDER: 'Gider',
   DIGER: 'Diğer',
 };
 
@@ -8713,6 +9041,7 @@ function hareketKaynagi(tx: {
 }): HareketKaynagi {
   if (tx.safeId == null) return 'CARI_DUZELTME';
   const d = tx.description;
+  if (d.startsWith(GIDER_HAREKET_ONEKI)) return 'GIDER';
   if (d.toLocaleUpperCase('tr-TR').includes('ESKİ SİSTEM')) return 'ACILIS';
   if (d.includes('satış tahsilatı')) return 'SATIS_TAHSILAT';
   if (d.includes('alış ödemesi')) return 'ALIS_ODEME';
@@ -8722,6 +9051,358 @@ function hareketKaynagi(tx: {
   if (tx.receiptNo) return tx.type === 'GIRIS' ? 'CARI_TAHSILAT' : 'CARI_ODEME';
   return 'DIGER';
 }
+
+/* =====================================================================
+ * GIDERLER (v1.25.0, Orhan 14 Aralik 2026)
+ *
+ * Gider kasadan bir kez duser, hicbir cariye yazilmaz. Eskiden giderler
+ * "GIDERLER" carisine odeme olarak giriliyordu; cari bakiyesi gider
+ * toplami kadar sismis gorunuyordu ve raporlarda hic yer almiyordu.
+ *
+ * Kasa hareketi Transaction'da customerId bos olarak tutulur (kasa raporu
+ * "Gider" diye gosterir). Raporlar Expense.date'e gore sayar: gecmise
+ * girilen gider kendi haftasinin/ayinin raporuna girer.
+ * ===================================================================== */
+
+const GIDER_HAREKET_ONEKI = 'Gider · ';
+
+function giderHareketAciklamasi(kalemAdi: string, aciklama: string): string {
+  const metin = `${GIDER_HAREKET_ONEKI}${kalemAdi}${aciklama ? ` · ${aciklama}` : ''}`;
+  // Transaction.description VARCHAR(191)
+  return metin.length > 191 ? `${metin.slice(0, 188)}...` : metin;
+}
+
+type GiderOzeti = {
+  /** Net kardan dusulen giderlerin toplami */
+  toplam: number;
+  /** Net kardan dusulmeyen kalemler (Doviz cikisi) */
+  karaDahilOlmayan: number;
+  adet: number;
+  kalemler: Array<{
+    id: number;
+    ad: string;
+    netKardanDus: boolean;
+    tutar: number;
+    adet: number;
+  }>;
+};
+
+/** Tarih araligindaki giderler, kalem kalem (raporlar icin) */
+async function giderOzeti(from: Date, toEnd: Date): Promise<GiderOzeti> {
+  const kayitlar = await prisma.expense.findMany({
+    where: { deletedAt: null, date: { gte: from, lte: toEnd } },
+    select: {
+      amount: true,
+      category: { select: { id: true, name: true, netKardanDus: true, sira: true } },
+    },
+  });
+  const harita = new Map<number, GiderOzeti['kalemler'][number] & { sira: number }>();
+  let toplam = 0;
+  let karaDahilOlmayan = 0;
+  for (const k of kayitlar) {
+    const c = k.category;
+    const satir = harita.get(c.id) ?? {
+      id: c.id,
+      ad: c.name,
+      netKardanDus: c.netKardanDus,
+      tutar: 0,
+      adet: 0,
+      sira: c.sira,
+    };
+    satir.tutar += k.amount;
+    satir.adet += 1;
+    harita.set(c.id, satir);
+    if (c.netKardanDus) toplam += k.amount;
+    else karaDahilOlmayan += k.amount;
+  }
+  return {
+    toplam: roundMoney(toplam),
+    karaDahilOlmayan: roundMoney(karaDahilOlmayan),
+    adet: kayitlar.length,
+    kalemler: [...harita.values()]
+      .sort((a, b) => b.tutar - a.tutar)
+      .map(({ sira: _sira, ...k }) => ({ ...k, tutar: roundMoney(k.tutar) })),
+  };
+}
+
+app.get('/api/expenses/categories', async () => {
+  const [kalemler, sayilar] = await Promise.all([
+    prisma.expenseCategory.findMany({ orderBy: [{ sira: 'asc' }, { name: 'asc' }] }),
+    prisma.expense.groupBy({
+      by: ['categoryId'],
+      where: { deletedAt: null },
+      _count: { _all: true },
+      _sum: { amount: true },
+    }),
+  ]);
+  const sayiHaritasi = new Map(sayilar.map((s) => [s.categoryId, s]));
+  return {
+    success: true,
+    data: kalemler.map((k) => ({
+      ...k,
+      kayitSayisi: sayiHaritasi.get(k.id)?._count._all ?? 0,
+      toplamTutar: roundMoney(sayiHaritasi.get(k.id)?._sum.amount ?? 0),
+    })),
+  };
+});
+
+app.post<{ Body: { name?: string; netKardanDus?: boolean } }>(
+  '/api/expenses/categories',
+  async (request, reply) => {
+    const name = request.body?.name?.trim() ?? '';
+    if (!name) {
+      return reply.status(400).send({ success: false, message: 'Kalem adı boş olamaz.', errors: null });
+    }
+    const varMi = await prisma.expenseCategory.findUnique({ where: { name } });
+    if (varMi) {
+      return reply.status(409).send({ success: false, message: 'Bu adla bir gider kalemi zaten var.', errors: null });
+    }
+    const enSon = await prisma.expenseCategory.aggregate({ _max: { sira: true } });
+    const kalem = await prisma.expenseCategory.create({
+      data: {
+        name,
+        netKardanDus: request.body?.netKardanDus !== false,
+        sira: (enSon._max.sira ?? 0) + 10,
+      },
+    });
+    return reply.status(201).send({ success: true, data: kalem, message: 'Gider kalemi oluşturuldu.' });
+  }
+);
+
+app.put<{ Params: { id: string }; Body: { name?: string; netKardanDus?: boolean; aktif?: boolean } }>(
+  '/api/expenses/categories/:id',
+  async (request, reply) => {
+    const id = Number(request.params.id);
+    const kalem = Number.isFinite(id) ? await prisma.expenseCategory.findUnique({ where: { id } }) : null;
+    if (!kalem) {
+      return reply.status(404).send({ success: false, message: 'Gider kalemi bulunamadı.', errors: null });
+    }
+    const name = request.body?.name?.trim();
+    if (name !== undefined) {
+      if (!name) {
+        return reply.status(400).send({ success: false, message: 'Kalem adı boş olamaz.', errors: null });
+      }
+      const ayni = await prisma.expenseCategory.findUnique({ where: { name } });
+      if (ayni && ayni.id !== id) {
+        return reply.status(409).send({ success: false, message: 'Bu adla bir gider kalemi zaten var.', errors: null });
+      }
+    }
+    const guncel = await prisma.expenseCategory.update({
+      where: { id },
+      data: {
+        ...(name !== undefined ? { name } : {}),
+        ...(typeof request.body?.netKardanDus === 'boolean' ? { netKardanDus: request.body.netKardanDus } : {}),
+        ...(typeof request.body?.aktif === 'boolean' ? { aktif: request.body.aktif } : {}),
+      },
+    });
+    return { success: true, data: guncel, message: 'Gider kalemi güncellendi.' };
+  }
+);
+
+app.get<{ Querystring: { from?: string; to?: string; categoryId?: string } }>(
+  '/api/expenses',
+  async (request) => {
+    const { from, toEnd } = raporAraligi(request.query.from, request.query.to);
+    const categoryId = Number(request.query.categoryId);
+    const [kayitlar, ozet] = await Promise.all([
+      prisma.expense.findMany({
+        where: {
+          deletedAt: null,
+          date: { gte: from, lte: toEnd },
+          ...(Number.isFinite(categoryId) && categoryId > 0 ? { categoryId } : {}),
+        },
+        orderBy: [{ date: 'desc' }, { id: 'desc' }],
+        include: {
+          category: { select: { id: true, name: true, netKardanDus: true } },
+          safe: { select: { id: true, name: true, currency: true } },
+        },
+      }),
+      giderOzeti(from, toEnd),
+    ]);
+    return {
+      success: true,
+      data: {
+        aralik: { from: from.toISOString(), to: toEnd.toISOString() },
+        kayitlar,
+        ozet,
+      },
+    };
+  }
+);
+
+type GiderGovdesi = {
+  categoryId?: number;
+  amount?: number;
+  amountTl?: number | null;
+  tryRate?: number | null;
+  safeId?: number;
+  description?: string;
+  date?: string;
+};
+
+/** Gider govdesini dogrular; hata metni ya da temiz veri doner */
+async function giderGovdesiniCoz(
+  body: GiderGovdesi | undefined
+): Promise<
+  | { hata: string }
+  | {
+      kalem: { id: number; name: string };
+      safeId: number;
+      amount: number;
+      amountTl: number | null;
+      tryRate: number | null;
+      description: string;
+      date: Date | null;
+    }
+> {
+  const amount = Number(body?.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return { hata: 'Tutar sıfırdan büyük olmalı.' };
+  const kalem = body?.categoryId
+    ? await prisma.expenseCategory.findUnique({ where: { id: Number(body.categoryId) } })
+    : null;
+  if (!kalem) return { hata: 'Gider kalemi seçilmeli.' };
+  const safe = body?.safeId ? await prisma.safe.findUnique({ where: { id: Number(body.safeId) } }) : null;
+  if (!safe) return { hata: 'Kasa seçilmeli.' };
+  const gun = body?.date?.trim() ?? '';
+  if (gun && !gecerliGunMetni(gun)) return { hata: 'Geçersiz tarih.' };
+  const amountTl = body?.amountTl != null && Number(body.amountTl) > 0 ? Number(body.amountTl) : null;
+  const tryRate = body?.tryRate != null && Number(body.tryRate) > 0 ? Number(body.tryRate) : null;
+  return {
+    kalem: { id: kalem.id, name: kalem.name },
+    safeId: safe.id,
+    amount: roundMoney(amount),
+    amountTl,
+    tryRate,
+    description: (body?.description ?? '').trim().slice(0, 1000),
+    date: gun ? buildInvoiceCreatedAt(gun) : null,
+  };
+}
+
+app.post<{ Body: GiderGovdesi }>('/api/expenses', async (request, reply) => {
+  const cozum = await giderGovdesiniCoz(request.body);
+  if ('hata' in cozum) {
+    return reply.status(400).send({ success: false, message: cozum.hata, errors: null });
+  }
+  const kim = await stokKaynagi(request);
+  const tarih = cozum.date ?? new Date();
+  const tryRate = cozum.tryRate ?? (await receiptTryRate());
+  const gider = await prisma.$transaction(async (tx) => {
+    await tx.safe.update({
+      where: { id: cozum.safeId },
+      data: { balance: { decrement: cozum.amount } },
+    });
+    const hareket = await tx.transaction.create({
+      data: {
+        safeId: cozum.safeId,
+        customerId: null,
+        type: 'CIKIS',
+        amount: cozum.amount,
+        tryRate,
+        method: 'Nakit',
+        description: giderHareketAciklamasi(cozum.kalem.name, cozum.description),
+        createdAt: tarih,
+      },
+    });
+    return tx.expense.create({
+      data: {
+        categoryId: cozum.kalem.id,
+        amount: cozum.amount,
+        amountTl: cozum.amountTl,
+        tryRate,
+        safeId: cozum.safeId,
+        transactionId: hareket.id,
+        description: cozum.description,
+        date: tarih,
+        userId: kim.userId ?? null,
+        userName: kim.userName,
+      },
+      include: {
+        category: { select: { id: true, name: true, netKardanDus: true } },
+        safe: { select: { id: true, name: true, currency: true } },
+      },
+    });
+  });
+  return reply.status(201).send({ success: true, data: gider, message: 'Gider kaydedildi.' });
+});
+
+app.put<{ Params: { id: string }; Body: GiderGovdesi }>('/api/expenses/:id', async (request, reply) => {
+  const id = Number(request.params.id);
+  const eski = Number.isFinite(id) ? await prisma.expense.findUnique({ where: { id } }) : null;
+  if (!eski || eski.deletedAt) {
+    return reply.status(404).send({ success: false, message: 'Gider kaydı bulunamadı.', errors: null });
+  }
+  const cozum = await giderGovdesiniCoz(request.body);
+  if ('hata' in cozum) {
+    return reply.status(400).send({ success: false, message: cozum.hata, errors: null });
+  }
+  // Tarih verilmezse eski tarih kalir (gun degismeden duzenleme)
+  const tarih = cozum.date ?? eski.date;
+  const tryRate = cozum.tryRate ?? eski.tryRate;
+  const gider = await prisma.$transaction(async (tx) => {
+    // Eski kasa etkisini geri al, yenisini uygula
+    if (eski.safeId) {
+      await tx.safe.update({ where: { id: eski.safeId }, data: { balance: { increment: eski.amount } } });
+    }
+    await tx.safe.update({ where: { id: cozum.safeId }, data: { balance: { decrement: cozum.amount } } });
+    const hareketVerisi = {
+      safeId: cozum.safeId,
+      amount: cozum.amount,
+      tryRate,
+      description: giderHareketAciklamasi(cozum.kalem.name, cozum.description),
+      createdAt: tarih,
+    };
+    let transactionId = eski.transactionId;
+    if (transactionId) {
+      await tx.transaction.update({ where: { id: transactionId }, data: hareketVerisi });
+    } else {
+      const yeni = await tx.transaction.create({
+        data: { ...hareketVerisi, customerId: null, type: 'CIKIS', method: 'Nakit' },
+      });
+      transactionId = yeni.id;
+    }
+    return tx.expense.update({
+      where: { id },
+      data: {
+        categoryId: cozum.kalem.id,
+        amount: cozum.amount,
+        amountTl: cozum.amountTl,
+        tryRate,
+        safeId: cozum.safeId,
+        transactionId,
+        description: cozum.description,
+        date: tarih,
+      },
+      include: {
+        category: { select: { id: true, name: true, netKardanDus: true } },
+        safe: { select: { id: true, name: true, currency: true } },
+      },
+    });
+  });
+  return { success: true, data: gider, message: 'Gider güncellendi.' };
+});
+
+app.delete<{ Params: { id: string } }>('/api/expenses/:id', async (request, reply) => {
+  const id = Number(request.params.id);
+  const eski = Number.isFinite(id) ? await prisma.expense.findUnique({ where: { id } }) : null;
+  if (!eski || eski.deletedAt) {
+    return reply.status(404).send({ success: false, message: 'Gider kaydı bulunamadı.', errors: null });
+  }
+  await prisma.$transaction(async (tx) => {
+    // Iki istek ayni anda silerse kasa iki kez geri yuklenmesin
+    const alindi = await tx.expense.updateMany({
+      where: { id, deletedAt: null },
+      data: { deletedAt: new Date(), transactionId: null },
+    });
+    if (alindi.count !== 1) return;
+    if (eski.safeId) {
+      await tx.safe.update({ where: { id: eski.safeId }, data: { balance: { increment: eski.amount } } });
+    }
+    if (eski.transactionId) {
+      await tx.transaction.delete({ where: { id: eski.transactionId } });
+    }
+  });
+  return { success: true, data: null, message: 'Gider silindi; tutar kasaya geri eklendi.' };
+});
 
 app.get<{ Querystring: { from?: string; to?: string; safeId?: string } }>(
   '/api/reports/cash-flow',

@@ -12,6 +12,32 @@ Kural: **her işlemden önce onay** — yazma, kurulum, push, SQL yok.
 
 ## 0. TAM ŞU AN NEREDE KALDIK
 
+> **14 Aralık 2026 (gece) — v1.25.1 canlıda.** Canlı ve prova **v1.25.1**.
+> Canlıya Orhan aldı (elle yedek + `helm upgrade --set image.tag=v1.25.1`);
+> üç veritabanı göçü kurulumda uygulandı.
+>
+> | Sürüm | Madde | Kimin isteği |
+> |---|---|---|
+> | v1.24.0 | Fiş dışı stok izi: `StockMovement` tablosu; Excel (Bakiye/Gelen/Çin), elle stok, yeni kart ve depo transferi iz bırakır; Stok Hareketleri ve ürün penceresinde görünür; Excel sonucunda "stoğu en çok düşen ürünler". Transferde kaynak depo zorunlu | Orhan ("önemli geliştirme", 14 Aralık) |
+> | v1.24.1 | F8 maliyeti FIFO: satışın tüketeceği ilk açık katman, yoksa son katman, yoksa kart (`fifoMaliyetHaritasi`) | Orhan (11 Aralık notu) |
+> | v1.24.1 | Yeniden basılan tahsilat fişi ödeme anındaki bakiyeyi basar (`odemeBakiyesi`, `GET /api/customers/payment/:id/bakiye`) | Orhan (11 Aralık notu) |
+> | v1.24.1 | Fişin ilk / son düzenlenme anı (`Invoice.firstEditedAt/lastEditedAt`), fiş detayında görünür | Orhan (11 Aralık notu) |
+> | v1.25.0 | Giderler: `ExpenseCategory` + `Expense`; gider kasadan düşer, cariye yazılmaz (kasa raporunda "Gider"). Raporlarda Gider / Döviz çıkışı / Net kâr, giderin tarihine göre. "Döviz Çıkışı" kalemi net kârdan düşülmez | Orhan (11 Aralık notu + 14 Aralık kararları) |
+> | v1.25.0 | Ödeme düzenlemede "Eklenecek tutar" (5+3=8), fiş yeniden basılır; satış fişinde sipariş ve basım zamanı | Orhan (11 Aralık notu) |
+> | v1.25.1 | Giderler dört sayfaya ayrıldı: Gider Ekle, Gider Listesi, Gider Raporu (Raporlar menüsünde de), Gider Kalemleri; dönem her zaman "Gösterilen dönem" şeridinde yazılı | Orhan ("sayfa yapısı çok karmaşık") |
+>
+> **Veri aktarımı (canlıda Orhan çalıştırdı):** eski "gider carisi"ne
+> ödeme olarak girilmiş kayıtlar Gider modülüne aktarıldı (her kayıt
+> kendi tarihiyle, kalem açıklamadan otomatik); cari bakiyesi 0. TL'si
+> dolar diye girilmiş bir kayıt düzeltildi. Üreten betik ve ayrıntılar
+> `docs/yol-haritasi-dahili.md`'de (müşteri verisi içerdiği için depoda yok).
+> Yedek tablolar: `gider_yedek_*_20261214`.
+>
+> **Açık (Orhan'ın 11 Aralık listesinden):** yok — 7 maddenin tamamı
+> v1.22.42–v1.25.1 arasında yapıldı. **Ertelenenler:** eksi stok sayım
+> listesi, iade fişi düzenlemede iade sınırı, katmansız satışta son
+> katman maliyeti.
+
 > **14 Aralık 2026 — v1.23.3 canlıda.** Canlı ve prova **v1.23.3**
 > (`/api/health` ile görüldü). Çalışma düzeni: her işlemden önce onay;
 > Claude yalnızca provaya kurar, canlıya Orhan alır; canlı veritabanı

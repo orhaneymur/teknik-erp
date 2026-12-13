@@ -4,10 +4,20 @@ import { Download, Upload } from 'lucide-react';
 import { API_BASE } from '../lib/api';
 import { buildExportFilename } from '../lib/exportFilename';
 
+type StokDususu = { sku: string; name: string; depo: string; once: number; sonra: number };
+
 type ImportResult = {
   created: number;
   updated: number;
   skipped: number;
+  /** v1.24.0: bu yuklemenin stok etkisi */
+  stokDegisimi?: {
+    artanUrun: number;
+    artanAdet: number;
+    azalanUrun: number;
+    azalanAdet: number;
+    enBuyukDusus: StokDususu[];
+  };
   errors: string[];
 };
 
@@ -79,6 +89,12 @@ export default function ExcelActions({
    * kadar kalir.
    */
   const [sonuc, setSonuc] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  /*
+   * Yuklemede stogu en cok dusen urunler (v1.24.0). Eski tarihli bir
+   * dosyanin "Bakiye" sutunu stoklari sessizce ezebiliyordu (EKR00357);
+   * liste yanlis dosyanin hemen fark edilmesi icin.
+   */
+  const [dususler, setDususler] = useState<StokDususu[]>([]);
   /** Arka plan isinin ilerlemesi — yalnizca statusPath verildiginde dolar */
   const [ilerleme, setIlerleme] = useState<{ asama: string; islenen: number; toplam: number; sureSn: number } | null>(null);
   const bildir = (type: 'success' | 'error', message: string) => {
@@ -115,6 +131,7 @@ export default function ExcelActions({
     if (!file) return;
 
     setImporting(true);
+    setDususler([]);
     setSonuc(null);
     const formData = new FormData();
     formData.append('file', file);
@@ -248,6 +265,7 @@ export default function ExcelActions({
         const preview = result.errors.slice(0, 3).join(' · ');
         message += ` Uyarı: ${preview}${result.errors.length > 3 ? '…' : ''}`;
       }
+      setDususler(result.stokDegisimi?.enBuyukDusus ?? []);
       bildir('success', message);
       onImported?.();
     } catch (error) {
@@ -312,13 +330,39 @@ export default function ExcelActions({
           <span className="flex-1">{sonuc.message}</span>
           <button
             type="button"
-            onClick={() => setSonuc(null)}
+            onClick={() => {
+              setSonuc(null);
+              setDususler([]);
+            }}
             className="shrink-0 rounded px-1 text-xs font-semibold opacity-70 hover:opacity-100"
             aria-label="Kapat"
           >
             ✕
           </button>
         </div>
+      ) : null}
+      {sonuc?.type === 'success' && dususler.length > 0 ? (
+        <details className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <summary className="cursor-pointer font-medium">
+            Stoğu en çok düşen {dususler.length} ürün — yanlış dosya yüklemediğinizi kontrol edin
+          </summary>
+          <table className="mt-2 w-full text-xs">
+            <tbody>
+              {dususler.map((d) => (
+                <tr key={`${d.sku}-${d.depo}`} className="border-t border-amber-100">
+                  <td className="py-1 pr-2 font-mono">{d.sku}</td>
+                  <td className="py-1 pr-2">
+                    {d.name}
+                    {d.depo === 'CIN_IADE' ? ' (Çin iade)' : ''}
+                  </td>
+                  <td className="py-1 text-right tabular-nums">
+                    {d.once} → {d.sonra}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
       ) : null}
       {importing ? (
         <p className="text-xs text-amber-700">

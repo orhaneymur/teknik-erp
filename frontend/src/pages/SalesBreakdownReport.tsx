@@ -80,6 +80,17 @@ type Rapor = {
     netCiro: number;
   };
   cinIade: { tutar: number; adet: number; karaDahil?: boolean };
+  /**
+   * Donemin giderleri (v1.25.0). Kasa okuma yetkisi yoksa null; eski
+   * surumde alan yok. netKar = kar - toplam (doviz cikisi haric).
+   */
+  gider?: {
+    toplam: number;
+    karaDahilOlmayan: number;
+    adet: number;
+    netKar: number;
+    kalemler: Array<{ id: number; ad: string; netKardanDus: boolean; tutar: number; adet: number }>;
+  } | null;
   kategoriler: Kirilim[];
   musteriler: Kirilim[];
   urunler: Kirilim[];
@@ -276,7 +287,7 @@ export default function SalesBreakdownReport({ onNotify }: Props) {
               alt={`${data.fisSayisi} fiş · ${data.urunler.length} çeşit ürün`}
             />
             <OzetKutu
-              baslik="Net Kâr"
+              baslik={data.gider ? 'Satış Kârı' : 'Net Kâr'}
               deger={formatMoney(data.toplam.kar)}
               alt={
                 data.toplam.iadeKari
@@ -308,6 +319,38 @@ export default function SalesBreakdownReport({ onNotify }: Props) {
               </p>
             </div>
           </div>
+
+          {/* GIDER ve NET KAR (v1.25.0): giderler kendi tarihine gore bu doneme girer */}
+          {data.gider && (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 shadow-sm">
+                <p className="text-caption font-medium uppercase tracking-wide text-rose-700">Gider</p>
+                <p className="mt-1 text-lg font-bold tabular-nums text-rose-900">
+                  − {formatMoney(data.gider.toplam)}
+                </p>
+                <p className="text-caption text-rose-700/80">
+                  {data.gider.kalemler
+                    .filter((k) => k.netKardanDus)
+                    .slice(0, 4)
+                    .map((k) => `${k.ad} ${formatMoney(k.tutar)}`)
+                    .join(' · ') || 'Bu dönemde gider yok'}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 shadow-sm">
+                <p className="text-caption font-medium uppercase tracking-wide text-amber-700">Döviz çıkışı</p>
+                <p className="mt-1 text-lg font-bold tabular-nums text-amber-900">
+                  {formatMoney(data.gider.karaDahilOlmayan)}
+                </p>
+                <p className="text-caption text-amber-700/80">Kasadan çıktı · net kârdan düşülmez</p>
+              </div>
+              <OzetKutu
+                baslik="Net Kâr (gider sonrası)"
+                deger={formatMoney(data.gider.netKar)}
+                alt={`Satış kârı ${formatMoney(data.toplam.kar)} − gider ${formatMoney(data.gider.toplam)}`}
+                vurgu={data.gider.netKar >= 0 ? 'iyi' : 'kotu'}
+              />
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-1.5">
             {sekmeler.map((item) => {

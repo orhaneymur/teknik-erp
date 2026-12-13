@@ -137,6 +137,14 @@ export default function CustomerPayment({
   const [editCustomerSearch, setEditCustomerSearch] = useState('');
   const [editAmount, setEditAmount] = useState('');
   const [editAmountCurrency, setEditAmountCurrency] = useState<PaymentCurrency>('USD');
+  /*
+   * EKLENECEK TUTAR (v1.25.0, Orhan 11 Aralik): musteri 5 odedi, sonra 3
+   * daha getirdi -> ayni kayit 8 olur, kasa ve cari 3 kadar daha islenir,
+   * fis yeniden basilir. "Tutar" kutusu yanlis yazilan rakami duzeltmek
+   * icin aynen kalir.
+   */
+  const [editEkTutar, setEditEkTutar] = useState('');
+  const [editEkCurrency, setEditEkCurrency] = useState<PaymentCurrency>('TRY');
   const [editMethod, setEditMethod] = useState<PaymentMethod>('Nakit');
   const [editDescription, setEditDescription] = useState('');
   const [editType, setEditType] = useState<'GIRIS' | 'CIKIS'>('GIRIS');
@@ -316,7 +324,7 @@ export default function CustomerPayment({
   }, []);
 
   const printPaymentRow = useCallback(
-    (payment: PaymentRow) => {
+    async (payment: PaymentRow) => {
       /*
        * Liste satırındaki müşteri yalnızca kod/ünvan/bakiye taşır. Seçili cari
        * aynı müşteriyse tam kart kullanılır; böylece yeniden basılan fişte de
@@ -326,14 +334,33 @@ export default function CustomerPayment({
         selectedCustomer && selectedCustomer.id === payment.customer?.id
           ? selectedCustomer
           : null;
-      const balanceAfter =
+      /*
+       * Fisin basacagi bakiye, odemenin YAPILDIGI andaki bakiyedir (v1.24.1).
+       * Eskiden musterinin bugunku bakiyesi basiliyordu; sonradan fis veya
+       * odeme girildiyse yeniden basilan tahsilat fisi yanlis rakam
+       * gosteriyordu (Orhan, 11 Aralik). Sunucuya ulasilamazsa eski yonteme
+       * duser.
+       */
+      let balanceAfter: number | null =
         payment.customer?.balance ?? fullCustomer?.balance ?? null;
-      const balanceBefore =
+      let balanceBefore: number | null =
         balanceAfter == null
           ? null
           : payment.type === 'GIRIS'
             ? roundPrice(balanceAfter + payment.amount)
             : roundPrice(balanceAfter - payment.amount);
+      try {
+        const r = await axios.get<{
+          success: boolean;
+          data?: { balanceBefore: number; balanceAfter: number };
+        }>(`${API_BASE}/api/customers/payment/${payment.id}/bakiye`);
+        if (r.data.success && r.data.data) {
+          balanceBefore = r.data.data.balanceBefore;
+          balanceAfter = r.data.data.balanceAfter;
+        }
+      } catch {
+        // eski yontem gecerli kalir
+      }
       const customerLabel = payment.customer
         ? `${payment.customer.code} — ${payment.customer.name}`
         : '—';
@@ -532,6 +559,8 @@ export default function CustomerPayment({
     setEditCustomerSearch(`${payment.customer.code} — ${payment.customer.name}`);
     setEditAmount(String(payment.amount));
     setEditAmountCurrency('USD');
+    setEditEkTutar('');
+    setEditEkCurrency('TRY');
     setEditMethod(
       PAYMENT_METHODS.includes(payment.method as PaymentMethod)
         ? (payment.method as PaymentMethod)
@@ -561,11 +590,12 @@ export default function CustomerPayment({
       return;
     }
     const parsedAmount = Number(editAmount);
-    const storedAmount = amountToStoredUsd(
-      parsedAmount,
-      editAmountCurrency,
-      rates.usd,
-      rates.eur
+    const ekUsd =
+      Number(editEkTutar) > 0
+        ? amountToStoredUsd(Number(editEkTutar), editEkCurrency, rates.usd, rates.eur)
+        : 0;
+    const storedAmount = roundPrice(
+      amountToStoredUsd(parsedAmount, editAmountCurrency, rates.usd, rates.eur) + ekUsd
     );
     if (!storedAmount || storedAmount <= 0) {
       onNotify?.('error', 'Geçerli bir tutar girin.');
@@ -591,8 +621,17 @@ export default function CustomerPayment({
         }
       );
       if (response.data.success) {
-        onNotify?.('success', 'Ödeme kaydı güncellendi.');
+        onNotify?.(
+          'success',
+          ekUsd > 0
+            ? `Ödemeye ${formatUsd(ekUsd)} eklendi · yeni tutar ${formatUsd(storedAmount)}. Fiş yeniden basılıyor.`
+            : 'Ödeme kaydı güncellendi.'
+        );
         closeEditPayment();
+        // Eklemede fis guncel tutar ve o anki bakiyeyle yeniden basilir
+        if (ekUsd > 0 && response.data.data) {
+          void printPaymentRow(response.data.data as PaymentRow);
+        }
         if (selectedCustomer) await refreshSelectedCustomer(selectedCustomer.id);
         await Promise.all([loadSafes(), loadPayments()]);
         onDataChange?.();
@@ -1091,7 +1130,7 @@ export default function CustomerPayment({
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => printPaymentRow(payment)}
+                          onClick={() => void printPaymentRow(payment)}
                           className="rounded p-1.5 text-slate-400 hover:bg-indigo-50 hover:text-indigo-600"
                           title="Fiş yazdır"
                         >
@@ -1223,6 +1262,30 @@ export default function CustomerPayment({
                 eurRate={rates.eur}
                 inputClass="field-input"
               />
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
+                <PaymentAmountField
+                  label="Eklenecek tutar (müşteri sonradan getirdiyse)"
+                  amount={editEkTutar}
+                  onAmountChange={setEditEkTutar}
+                  currency={editEkCurrency}
+                  onCurrencyChange={setEditEkCurrency}
+                  usdRate={rates.usd}
+                  eurRate={rates.eur}
+                  inputClass="field-input"
+                />
+                {Number(editEkTutar) > 0 && Number(editAmount) > 0 && (
+                  <p className="mt-2 text-sm font-semibold text-emerald-800">
+                    Yeni tutar:{' '}
+                    {formatUsd(
+                      roundPrice(
+                        amountToStoredUsd(Number(editAmount), editAmountCurrency, rates.usd, rates.eur) +
+                          amountToStoredUsd(Number(editEkTutar), editEkCurrency, rates.usd, rates.eur)
+                      )
+                    )}{' '}
+                    · kaydedince fiş yeniden basılır
+                  </p>
+                )}
+              </div>
               <div>
                 <label className="field-label">Açıklama</label>
                 <textarea

@@ -241,6 +241,8 @@ const KURALLAR: Kural[] = [
   { onek: '/api/returns/', alan: 'iade' },
 
   /* Tahsilat / tediye — kasaya ve cariye dokunur */
+  // Giderler kasadan duser; kasa yetkisi (v1.25.0)
+  { onek: '/api/expenses', alan: 'kasa' },
   { onek: '/api/customers/payment', alan: 'tahsilat' },
   { onek: '/api/customers/payments', alan: 'tahsilat', yetki: 'oku' },
 

@@ -36,6 +36,7 @@ import { kalemIdleriniEsle } from '../lib/kalemEsleme';
 import { fisKalemleriSirala } from '../lib/fisSirasi';
 import {
   API_BASE,
+  formatDate,
   ensureArray,
   fetchCustomerBalance,
   formatMoney,
@@ -233,6 +234,12 @@ export default function SalesCreate({
   const [orderNotes, setOrderNotes] = useState('');
   const [isPreOrder, setIsPreOrder] = useState(false);
   const [shouldPrint, setShouldPrint] = useState(false);
+  /*
+   * Fisin kesildigi an (v1.25.0, Orhan 11 Aralik): fiste "Sipariş" ve
+   * "Basım" zamani ayri yazilir. On sipariste bu, siparisin ALINDIGI an;
+   * tamamlaninca da degismez. Kaydedilmemis fiste bos (yazdirma ani kullanilir).
+   */
+  const [siparisAni, setSiparisAni] = useState<string | null>(null);
   /*
    * Sekme basligi secilen musterinin adini gosterir: "SF · ERSA TELEKOM".
    * Ayni anda bircok sekme acik calisildigi icin hangisinin hangi
@@ -459,6 +466,7 @@ export default function SalesCreate({
     setCart([]);
     setRemovedItemIds([]);
     setDisplayInvoiceNo('');
+    setSiparisAni(null);
     setSavedNotice('');
     setPrintParty(null);
     setOncekiBakiye(null);
@@ -578,6 +586,7 @@ export default function SalesCreate({
         }
         setDueDate(data.dueDate ? data.dueDate.slice(0, 10) : '');
         setInvoiceDate(data.createdAt.slice(0, 10));
+        setSiparisAni(data.createdAt);
         setIsPreOrder(Boolean(data.isPreOrder));
         setRemovedItemIds([]);
         // Kayitli fis fis sirasinda acilir (kategori -> dogal ad)
@@ -977,6 +986,9 @@ export default function SalesCreate({
          * (17 Eylul 2026 iade olayi).
          */
         kalemleriSepeteBagla(guncelleme.data?.data?.items);
+        if (typeof guncelleme.data?.data?.createdAt === 'string') {
+          setSiparisAni(guncelleme.data.data.createdAt);
+        }
         setOncekiBakiye(typeof guncelleme.data?.data?.balanceBefore === 'number' ? guncelleme.data?.data?.balanceBefore : null);
         setSavedNotice(`Fatura güncellendi · ${displayInvoiceNo}`);
         notify('success', `Fatura güncellendi: ${displayInvoiceNo}`);
@@ -1069,6 +1081,11 @@ export default function SalesCreate({
         if (savedInvoiceNo) {
           setDisplayInvoiceNo(savedInvoiceNo);
         }
+        setSiparisAni(
+          typeof response.data.data?.createdAt === 'string'
+            ? response.data.data.createdAt
+            : new Date().toISOString()
+        );
         setSavedNotice(
           `${isPreOrder ? 'Ön sipariş' : 'Fatura'} kaydedildi${
             savedInvoiceNo ? ` · ${savedInvoiceNo}` : ''
@@ -1180,9 +1197,13 @@ export default function SalesCreate({
         partyLines={receiptPartyLines}
         title={displayInvoiceNo || initData.nextInvoiceNo || 'Satış Fişi'}
         metaLines={[
-          [invoiceDate, processedBy ? `Satış: ${processedBy}` : '']
+          [
+            siparisAni ? `Sipariş: ${formatDate(siparisAni)}` : invoiceDate,
+            processedBy ? `Satış: ${processedBy}` : '',
+          ]
             .filter(Boolean)
             .join(' · '),
+          `Basım: ${formatDate(new Date().toISOString())}`,
           [paymentMethod, paymentType, deliveryType, isPreOrder ? 'Ön Sipariş' : '']
             .filter(Boolean)
             .join(' · '),
@@ -1249,9 +1270,13 @@ export default function SalesCreate({
         partyLines={receiptPartyLines}
         title={displayInvoiceNo || initData.nextInvoiceNo || 'Satış Fişi'}
         metaLines={[
-          [invoiceDate, processedBy ? `Satış: ${processedBy}` : '']
+          [
+            siparisAni ? `Sipariş: ${formatDate(siparisAni)}` : invoiceDate,
+            processedBy ? `Satış: ${processedBy}` : '',
+          ]
             .filter(Boolean)
             .join(' · '),
+          `Basım: ${formatDate(new Date().toISOString())}`,
           [paymentMethod, paymentType, deliveryType, isPreOrder ? 'Ön Sipariş' : '']
             .filter(Boolean)
             .join(' · '),

@@ -15,6 +15,11 @@ import {
   type PaginatedListResponse,
 } from '../lib/api';
 import { openInvoiceEditorInNewTab } from '../lib/navigation';
+import {
+  stokHareketiEtiketi,
+  stokOnceSonra,
+  type StokHareketiBilgisi,
+} from '../lib/stokHareketi';
 
 type UrunToplam = {
   giris: number;
@@ -22,10 +27,42 @@ type UrunToplam = {
   mevcut: number;
   cinIade: number;
   /** alis + iade + stokGirisi(Excel/elle) = giris; satis + stokDusumu = cikis */
-  kirilim?: { alis: number; iade: number; stokGirisi: number; satis: number; stokDusumu: number };
+  kirilim?: {
+    alis: number;
+    iade: number;
+    stokGirisi: number;
+    satis: number;
+    stokDusumu: number;
+    /** v1.24.0: kaydi tutulan Excel/elle/transfer degisiklikleri */
+    kayitliGiris?: number;
+    kayitliDusum?: number;
+    /** Iz tutulmaya baslamadan onceki, kaynagi bilinmeyen fark */
+    kayitsizGiris?: number;
+    kayitsizDusum?: number;
+  };
 };
 
+function girisAciklamasi(k: NonNullable<UrunToplam['kirilim']>): string {
+  const parcalar = [`alış ${k.alis}`, `iade ${k.iade}`];
+  if ((k.kayitliGiris ?? 0) > 0) parcalar.push(`Excel/elle ${k.kayitliGiris}`);
+  const kayitsiz = k.kayitsizGiris ?? (k.kayitliGiris === undefined ? k.stokGirisi : 0);
+  if (kayitsiz > 0) parcalar.push(`kayıtsız ${kayitsiz}`);
+  return parcalar.join(' · ');
+}
+
+function cikisAciklamasi(k: NonNullable<UrunToplam['kirilim']>): string {
+  const parcalar = [`satış ${k.satis}`];
+  if ((k.kayitliDusum ?? 0) > 0) parcalar.push(`Excel/elle ${k.kayitliDusum}`);
+  const kayitsiz = k.kayitsizDusum ?? (k.kayitliDusum === undefined ? k.stokDusumu : 0);
+  if (kayitsiz > 0) parcalar.push(`kayıtsız ${kayitsiz}`);
+  return parcalar.join(' · ');
+}
+
 type MovementRow = {
+  /** FIS: fatura satiri; STOK: fis disi stok degisikligi (v1.24.0) */
+  kind?: 'FIS' | 'STOK';
+  stokHareketi?: StokHareketiBilgisi;
+  depot?: string;
   id: number;
   invoiceId: number;
   quantity: number;
@@ -38,7 +75,7 @@ type MovementRow = {
   isPreOrder: boolean;
   affectsStock: boolean;
   processedBy: string | null;
-  customer: { id: number; code: string; name: string };
+  customer: { id: number; code: string; name: string } | null;
   createdAt: string;
 };
 
@@ -284,16 +321,55 @@ export default function ProductStockHistoryModal({
                     </tr>
                   )}
                   {!loading &&
-                    rows.map((row) => (
+                    rows.map((row) =>
+                      row.kind === 'STOK' && row.stokHareketi ? (
+                        <tr key={row.id} className="bg-amber-50/40 hover:bg-amber-50/80">
+                          <td className="whitespace-nowrap px-3 py-2.5 text-sm text-slate-600">
+                            {formatDate(row.createdAt)}
+                          </td>
+                          <td className="px-3 py-2.5 text-sm text-slate-500">
+                            {row.depot === 'CIN_IADE_DEPO' ? 'Çin iade deposu' : 'Merkez depo'}
+                          </td>
+                          <td className="px-3 py-2.5 text-sm">
+                            <p className="font-medium text-amber-900">
+                              {stokHareketiEtiketi(row.stokHareketi.tur)}
+                            </p>
+                            <p className="text-caption text-slate-500">
+                              {[row.stokHareketi.kaynak, row.processedBy].filter(Boolean).join(' · ')}
+                            </p>
+                          </td>
+                          <td className="px-3 py-2.5 text-center">
+                            <span
+                              className={`inline-flex rounded-md px-2 py-0.5 text-xs font-semibold ${
+                                row.direction === 'IN'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-red-50 text-red-600'
+                              }`}
+                            >
+                              {row.direction === 'IN' ? 'Giriş' : 'Çıkış'}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 text-right text-sm font-semibold tabular-nums">
+                            {row.quantity}
+                          </td>
+                          <td
+                            colSpan={2}
+                            className="px-3 py-2.5 text-right text-sm tabular-nums text-slate-600"
+                            title="Değişiklikten önceki ve sonraki stok"
+                          >
+                            stok {stokOnceSonra(row.stokHareketi)}
+                          </td>
+                        </tr>
+                      ) : (
                       <tr key={row.id} className="hover:bg-slate-50/70">
                         <td className="whitespace-nowrap px-3 py-2.5 text-sm text-slate-600">
                           {formatDate(row.createdAt)}
                         </td>
                         <td className="px-3 py-2.5">
                           <p className="text-sm font-medium text-slate-900">
-                            {row.customer.name}
+                            {row.customer?.name ?? '—'}
                           </p>
-                          <p className="text-caption text-slate-400">{row.customer.code}</p>
+                          <p className="text-caption text-slate-400">{row.customer?.code}</p>
                         </td>
                         <td className="px-3 py-2.5 text-sm">
                           <button
@@ -340,7 +416,8 @@ export default function ProductStockHistoryModal({
                           {formatMoney(row.lineTotal)}
                         </td>
                       </tr>
-                    ))}
+                      )
+                    )}
                   {!loading && rows.length === 0 && (
                     <tr>
                       <td colSpan={7} className="px-4 py-12 text-center text-sm text-slate-400">
@@ -374,11 +451,7 @@ export default function ProductStockHistoryModal({
                   </p>
                   <p className="text-caption text-slate-400">
                     {urunToplam.kirilim
-                      ? [
-                          `alış ${urunToplam.kirilim.alis}`,
-                          `iade ${urunToplam.kirilim.iade}`,
-                          `stok girişi ${urunToplam.kirilim.stokGirisi}`,
-                        ].join(' · ')
+                      ? girisAciklamasi(urunToplam.kirilim)
                       : 'alış + iade + stok girişi'}
                   </p>
                 </div>
@@ -391,9 +464,7 @@ export default function ProductStockHistoryModal({
                   </p>
                   <p className="text-caption text-slate-400">
                     {urunToplam.kirilim
-                      ? urunToplam.kirilim.stokDusumu > 0
-                        ? `satış ${urunToplam.kirilim.satis} · elle düşüm ${urunToplam.kirilim.stokDusumu}`
-                        : `satış ${urunToplam.kirilim.satis}`
+                      ? cikisAciklamasi(urunToplam.kirilim)
                       : 'teslim edilmiş satış'}
                   </p>
                 </div>

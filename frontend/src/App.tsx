@@ -21,6 +21,10 @@ import Dashboard from './pages/Dashboard';
 import SalesCreate from './pages/SalesCreate';
 import Invoices from './pages/Invoices';
 import DeletedInvoices from './pages/DeletedInvoices';
+import ExpenseCreate from './pages/ExpenseCreate';
+import ExpenseList from './pages/ExpenseList';
+import ExpenseReport from './pages/ExpenseReport';
+import ExpenseCategories from './pages/ExpenseCategories';
 import DeletedProducts from './pages/DeletedProducts';
 import StockList from './pages/StockList';
 import BarcodePrint from './pages/BarcodePrint';
@@ -432,6 +436,14 @@ function App() {
             onDataChange={handleDataChange}
           />
         );
+      case 'expense-create':
+        return <ExpenseCreate onNotify={showNotification} onNavigate={navigateTo} />;
+      case 'expenses':
+        return <ExpenseList onNotify={showNotification} onNavigate={navigateTo} />;
+      case 'expense-report':
+        return <ExpenseReport onNotify={showNotification} />;
+      case 'expense-categories':
+        return <ExpenseCategories onNotify={showNotification} />;
       case 'deleted-invoices':
         return (
           <DeletedInvoices

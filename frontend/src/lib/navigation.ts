@@ -6,6 +6,7 @@ import {
   ClipboardList,
   FileInput,
   FileText,
+  Receipt,
   HandCoins,
   Home,
   Layers,
@@ -48,7 +49,11 @@ export type PageId =
   | 'settings-company'
   | 'invoices'
   | 'deleted-invoices'
-  | 'pre-orders';
+  | 'pre-orders'
+  | 'expense-create'
+  | 'expenses'
+  | 'expense-report'
+  | 'expense-categories';
 
 export type InvoiceFilter = 'ALL' | InvoiceType;
 
@@ -70,7 +75,8 @@ export type MenuCategoryId =
   | 'customer'
   | 'reports'
   | 'definitions'
-  | 'invoices';
+  | 'invoices'
+  | 'expenses';
 
 export type MenuItem = {
   id: PageId;
@@ -146,6 +152,7 @@ export const menuCategories: MenuCategory[] = [
       { id: 'report-sales', label: 'Kâr-Zarar Raporu', izin: { alan: 'maliyet', yetki: 'oku' } },
       { id: 'report-stock-value', label: 'Stok Değeri', izin: { alan: 'maliyet', yetki: 'oku' } },
       { id: 'report-cash-flow', label: 'Kasa Raporu', izin: { alan: 'kasa', yetki: 'oku' } },
+      { id: 'expense-report', label: 'Gider Raporu', izin: { alan: 'kasa', yetki: 'oku' } },
     ],
   },
   /*
@@ -178,6 +185,21 @@ export const menuCategories: MenuCategory[] = [
     items: [
       { id: 'invoices', label: 'Fatura Listesi' },
       { id: 'deleted-invoices', label: 'Silinen İşlemler', izin: { alan: 'satis', yetki: 'oku' } },
+    ],
+  },
+  /*
+   * GIDERLER — Faturalarin altinda ayri bolum (Orhan, 14 Aralik 2026).
+   * Gider kasadan duser; kasa yetkisi ister.
+   */
+  {
+    id: 'expenses',
+    label: 'Giderler',
+    icon: Receipt,
+    items: [
+      { id: 'expense-create', label: 'Gider Ekle', izin: { alan: 'kasa', yetki: 'yaz' } },
+      { id: 'expenses', label: 'Gider Listesi', izin: { alan: 'kasa', yetki: 'oku' } },
+      { id: 'expense-report', label: 'Gider Raporu', izin: { alan: 'kasa', yetki: 'oku' } },
+      { id: 'expense-categories', label: 'Gider Kalemleri', izin: { alan: 'kasa', yetki: 'oku' } },
     ],
   },
 ];
@@ -295,6 +317,10 @@ const VALID_PAGES = new Set<PageId>([
   'invoices',
   'deleted-invoices',
   'pre-orders',
+  'expense-create',
+  'expenses',
+  'expense-report',
+  'expense-categories',
 ]);
 
 export function buildPageUrl(page: PageId, options?: NavigateOptions): string {

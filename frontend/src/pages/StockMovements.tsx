@@ -16,6 +16,11 @@ import {
   type PaginatedListResponse,
 } from '../lib/api';
 import { depotLabel } from '../lib/depots';
+import {
+  stokHareketiEtiketi,
+  stokOnceSonra,
+  type StokHareketiBilgisi,
+} from '../lib/stokHareketi';
 
 type StokOzetiSatiri = {
   id: number;
@@ -26,6 +31,9 @@ type StokOzetiSatiri = {
 };
 
 type MovementRow = {
+  /** FIS: fatura satiri; STOK: fis disi stok degisikligi (v1.24.0) */
+  kind?: 'FIS' | 'STOK';
+  stokHareketi?: StokHareketiBilgisi;
   id: number;
   invoiceId: number;
   invoiceItemId: number;
@@ -46,7 +54,7 @@ type MovementRow = {
   exchangeRate: number;
   invoiceTotalTl: number;
   invoiceTotalUsd?: number;
-  customer: { id: number; code: string; name: string };
+  customer: { id: number; code: string; name: string } | null;
   branch: { id: number; name: string };
   safe: { id: number; name: string } | null;
   createdAt: string;
@@ -250,6 +258,52 @@ export default function StockMovements() {
                   {!loading &&
                     rows.map((row) => {
                       const expanded = expandedId === row.id;
+                      if (row.kind === 'STOK' && row.stokHareketi) {
+                        const h = row.stokHareketi;
+                        return (
+                          <tr key={row.id} className="bg-amber-50/40 hover:bg-amber-50/80">
+                            <td className="px-2 py-3" />
+                            <td className="whitespace-nowrap px-4 py-3 text-sm text-slate-600">
+                              {formatDate(row.createdAt)}
+                            </td>
+                            <td className="px-4 py-3 font-mono text-sm font-semibold text-slate-800">
+                              {row.product.sku}
+                            </td>
+                            <td className="px-4 py-3 text-sm font-medium text-slate-900">
+                              {row.product.name}
+                            </td>
+                            <td className="px-4 py-3 text-sm">
+                              <p className="font-medium text-amber-900">{stokHareketiEtiketi(h.tur)}</p>
+                              <p className="text-xs text-slate-500">
+                                {[depotLabel(row.depot), h.kaynak, row.processedBy]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                            </td>
+                            <td className="px-4 py-3 text-center">
+                              <span
+                                className={`inline-flex rounded-md px-2 py-0.5 text-xs font-semibold ${
+                                  row.direction === 'IN'
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : 'bg-red-50 text-red-600'
+                                }`}
+                              >
+                                {row.direction === 'IN' ? 'Giriş' : 'Çıkış'}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 text-right text-sm font-semibold tabular-nums">
+                              {row.quantity}
+                            </td>
+                            <td
+                              colSpan={2}
+                              className="px-4 py-3 text-right text-sm tabular-nums text-slate-600"
+                              title="Değişiklikten önceki ve sonraki stok"
+                            >
+                              stok {stokOnceSonra(h)}
+                            </td>
+                          </tr>
+                        );
+                      }
                       return (
                         <Fragment key={row.id}>
                           <tr
@@ -273,9 +327,13 @@ export default function StockMovements() {
                               {row.product.name}
                             </td>
                             <td className="px-4 py-3 text-sm">
-                              <CustomerNameLink customerId={row.customer.id}>
-                                {row.customer.name}
-                              </CustomerNameLink>
+                              {row.customer ? (
+                                <CustomerNameLink customerId={row.customer.id}>
+                                  {row.customer.name}
+                                </CustomerNameLink>
+                              ) : (
+                                '—'
+                              )}
                               <p className="text-xs text-slate-400">
                                 <button
                                   type="button"
@@ -327,7 +385,7 @@ export default function StockMovements() {
                             <tr className="bg-cyan-50/40">
                               <td colSpan={9} className="px-6 py-4">
                                 <div className="grid grid-cols-1 gap-3 text-sm md:grid-cols-2 lg:grid-cols-3">
-                                  <Detail label="Müşteri kodu" value={row.customer.code} />
+                                  <Detail label="Müşteri kodu" value={row.customer?.code ?? '—'} />
                                   <Detail label="Kim işledi" value={row.processedBy || '—'} />
                                   <Detail label="Ödeme" value={row.paymentMethod} />
                                   <Detail label="Ödeme tipi" value={row.paymentType || '—'} />

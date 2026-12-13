@@ -810,7 +810,11 @@ export default function Dashboard({
                     </span>
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium text-slate-800">
-                        {payment.customer ? payment.customer.name : 'Müşterisiz hareket'}
+                        {payment.customer
+                          ? payment.customer.name
+                          : payment.description?.startsWith('Gider · ')
+                            ? payment.description
+                            : 'Müşterisiz hareket'}
                         {payment.customer?.city ? (
                           <span className="font-normal text-slate-400">
                             {' · '}

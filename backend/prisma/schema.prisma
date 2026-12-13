@@ -28,10 +28,12 @@ model User {
   /// giris YAPAMAZ, fis kesen personel listesinde gorunmez.
   isActive Boolean @default(true)
 
-  invoices  Invoice[]
-  auditLogs AuditLog[]
-  createdAt DateTime   @default(now())
-  updatedAt DateTime   @updatedAt
+  invoices       Invoice[]
+  auditLogs      AuditLog[]
+  stockMovements StockMovement[]
+  expenses       Expense[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
 
   @@index([isActive])
 }
@@ -68,7 +70,7 @@ model AuditLog {
 
   /// Degisiklik oncesi ve sonrasi (JSON metni). Yalnizca degisen alanlar
   /// yazilir; tum kaydi kopyalamak tabloyu gereksiz buyutuyor.
-  oncesi String? @db.Text
+  oncesi  String? @db.Text
   sonrasi String? @db.Text
 
   /// Istegi yapanin IP adresi. Cloudflare arkasindan CF-Connecting-IP
@@ -84,15 +86,16 @@ model AuditLog {
 }
 
 model Branch {
-  id        Int            @id @default(autoincrement())
-  name      String
-  type      BranchType     @default(STORE)
-  stocks    ProductStock[]
-  lots      StockLot[]
-  safes     Safe[]
-  invoices  Invoice[]
-  createdAt DateTime       @default(now())
-  updatedAt DateTime       @updatedAt
+  id             Int             @id @default(autoincrement())
+  name           String
+  type           BranchType      @default(STORE)
+  stocks         ProductStock[]
+  lots           StockLot[]
+  stockMovements StockMovement[]
+  safes          Safe[]
+  invoices       Invoice[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
 }
 
 enum BranchType {
@@ -134,37 +137,38 @@ model BrandModel {
 }
 
 model Product {
-  id             Int            @id @default(autoincrement())
-  sku            String         @unique
-  barcode        String?        @unique
+  id             Int             @id @default(autoincrement())
+  sku            String          @unique
+  barcode        String?         @unique
   name           String
   brand          String?
   model          String?
   color          String?
   appearance     String?
   quality        String?
-  rbmPrice       Float          @default(0.0)
-  description    String?        @db.Text
+  rbmPrice       Float           @default(0.0)
+  description    String?         @db.Text
   /// Muadil model adlari — Excel'deki "Uyumlu" sutunu. Virgulle ayrilmis
   /// serbest metin; eslesme model adi / urun adi uzerinden yapilir.
   /// Iliski simetriktir: A muadili B yazmak B muadili A demektir.
-  compatibleWith String?        @db.Text
+  compatibleWith String?         @db.Text
   /// VARSAYILAN maliyet — elle girilir.
   /// Stokta katman kalmadiginda (stoksuz satis) veya hic alis kaydi
   /// yokken bu deger kullanilir. Alis islemi ARTIK BUNU EZMEZ;
   /// her alis kendi StockLot katmanini acar.
-  costPrice      Float          @default(0.0)
-  priceTl        Float          @default(0.0)
+  costPrice      Float           @default(0.0)
+  priceTl        Float           @default(0.0)
   /// Satış 1 (Toptan) — satışta varsayılan fiyat
-  priceUsd       Float          @default(0.0)
+  priceUsd       Float           @default(0.0)
   /// Satış 2 (Perakende) — başlangıçta Satış 1 ile aynı
-  priceUsd2      Float          @default(0.0)
+  priceUsd2      Float           @default(0.0)
   categoryId     Int?
   brandModelId   Int?
-  category       Category?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  brandModel     BrandModel?    @relation(fields: [brandModelId], references: [id], onDelete: SetNull)
+  category       Category?       @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  brandModel     BrandModel?     @relation(fields: [brandModelId], references: [id], onDelete: SetNull)
   stocks         ProductStock[]
   lots           StockLot[]
+  stockMovements StockMovement[]
   invoiceItems   InvoiceItem[]
 
   /// ÇÖP KUTUSU — dolu ise ürün hiçbir listede görünmez.
@@ -233,6 +237,47 @@ model StockLot {
   @@index([sourceInvoiceItemId])
 }
 
+/// FIS DISI STOK DEGISIKLIGI IZI (v1.24.0, 14 Aralik 2026)
+///
+/// Excel yuklemesi, elle stok duzeltme, yeni kartin baslangic stogu ve
+/// depo transferi fis birakmiyordu; "stok neden boyle?" sorusu ancak
+/// dolayli cevaplanabiliyordu (EKR00357). Her biri artik buraya bir satir
+/// yazar. Yalnizca adedi DEGISEN satir yazilir.
+///
+/// Kayit SILINMEZ ve DUZENLENMEZ: uygulamada bunu yapan bir yol yoktur.
+model StockMovement {
+  id        Int @id @default(autoincrement())
+  productId Int
+  branchId  Int
+
+  /// EXCEL_BAKIYE, EXCEL_GELEN, EXCEL_CIN, ELLE, YENI_KART,
+  /// TRANSFER_CIKIS, TRANSFER_GIRIS
+  type String
+
+  before Float
+  after  Float
+  /// after - before
+  delta  Float
+
+  userId   Int?
+  userName String
+
+  /// Excel'de dosya adi
+  source   String?
+  /// Excel'de yukleme isi numarasi; transferde iki satiri baglar
+  sourceId String?
+
+  createdAt DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  branch  Branch  @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  user    User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([productId, createdAt])
+  @@index([createdAt])
+  @@index([sourceId])
+}
+
 model Customer {
   id            Int           @id @default(autoincrement())
   code          String        @unique
@@ -262,30 +307,31 @@ model Safe {
   branch       Branch        @relation(fields: [branchId], references: [id], onDelete: Cascade)
   invoices     Invoice[]
   transactions Transaction[]
+  expenses     Expense[]
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
 }
 
 model Invoice {
-  id                Int           @id @default(autoincrement())
-  invoiceNo         String        @unique
-  type              String        @default("SATIS")
-  customerId        Int
-  safeId            Int
-  branchId          Int
-  userId            Int?
-  paymentMethod     String        @default("Nakit")
-  paymentType       String?
-  exchangeRate      Float         @default(1.0)
-  deliveryType      String        @default("Mağazadan Teslim")
-  dueDate           DateTime?
-  isPreOrder        Boolean       @default(false)
-  processedBy       String?
-  orderNotes        String?       @db.Text
-  shippingCompany   String?
-  trackingNumber    String?
-  totalAmountTl     Float         @default(0.0)
-  totalAmountUsd    Float         @default(0.0)
+  id              Int       @id @default(autoincrement())
+  invoiceNo       String    @unique
+  type            String    @default("SATIS")
+  customerId      Int
+  safeId          Int
+  branchId        Int
+  userId          Int?
+  paymentMethod   String    @default("Nakit")
+  paymentType     String?
+  exchangeRate    Float     @default(1.0)
+  deliveryType    String    @default("Mağazadan Teslim")
+  dueDate         DateTime?
+  isPreOrder      Boolean   @default(false)
+  processedBy     String?
+  orderNotes      String?   @db.Text
+  shippingCompany String?
+  trackingNumber  String?
+  totalAmountTl   Float     @default(0.0)
+  totalAmountUsd  Float     @default(0.0)
 
   /// Fis uzerinde TL karsiligi yazmak icin, fatura kesilirken kaydedilen
   /// TCMB USD satis kuru.
@@ -307,6 +353,14 @@ model Invoice {
   deletedAt         DateTime?
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
+
+  /// Fis DUZENLEME ekranindan ilk kez kaydedildigi an (v1.24.1, Orhan
+  /// 11 Aralik). updatedAt her guncellemede (cop, on siparis tamamlama...)
+  /// degistigi icin gercek duzenlemeyi gostermiyordu. Bu alanlar yalnizca
+  /// fis duzenleme ucunda yazilir. Eski fislerde bos: o bilgi tutulmamisti.
+  firstEditedAt DateTime?
+  /// Fis duzenleme ekranindan son kaydedildigi an
+  lastEditedAt  DateTime?
 }
 
 enum TransactionType {
@@ -333,10 +387,12 @@ model Transaction {
   /// Tahsilat/tediye fisine TL karsiligi yazmak icin kaydedilen TCMB USD
   /// satis kuru. Invoice.tryRate ile ayni kural: gosterim icindir, `amount`
   /// USD'dir ve bakiye bu alandan hesaplanmaz.
-  tryRate     Float?
-  safe        Safe?           @relation(fields: [safeId], references: [id])
-  customer    Customer?       @relation(fields: [customerId], references: [id])
-  createdAt   DateTime        @default(now())
+  tryRate   Float?
+  safe      Safe?     @relation(fields: [safeId], references: [id])
+  customer  Customer? @relation(fields: [customerId], references: [id])
+  /// Bu kasa hareketi bir gider kaydina aitse (v1.25.0)
+  expense   Expense?
+  createdAt DateTime  @default(now())
 }
 
 model InvoiceItem {
@@ -364,4 +420,50 @@ model InvoiceItem {
   returnedItems       InvoiceItem[] @relation("ItemReturns")
   invoice             Invoice       @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   product             Product       @relation(fields: [productId], references: [id])
+}
+
+/// GIDER KALEMI (v1.25.0, Orhan 14 Aralik) — stok karti gibi acilip
+/// duzenlenir: kira, yemek, nakliye... "Doviz cikisi" de bir kalemdir.
+model ExpenseCategory {
+  id           Int       @id @default(autoincrement())
+  name         String    @unique
+  /// false: gider listesinde ve raporda gorunur ama NET KARDAN DUSULMEZ.
+  /// Doviz cikisi boyle: o para mal odemesine gidiyor, malin maliyeti zaten
+  /// satista kardan dusuluyor; ikinci kez dusulmesin.
+  netKardanDus Boolean   @default(true)
+  aktif        Boolean   @default(true)
+  sira         Int       @default(0)
+  expenses     Expense[]
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+}
+
+/// GIDER KAYDI (v1.25.0). Kasadan bir kez duser, hicbir cariye yazilmaz.
+/// Kasa hareketi Transaction'da (customerId bos) durur; rapor "date"
+/// alanina gore sayar — gecmise girilen gider kendi haftasina/ayina girer.
+model Expense {
+  id            Int             @id @default(autoincrement())
+  categoryId    Int
+  category      ExpenseCategory @relation(fields: [categoryId], references: [id])
+  /// Dolar tutari (sistemin tum parasi gibi USD)
+  amount        Float
+  /// TL ile girildiyse girilen TL tutar ve kur; fiste/listede gosterilir
+  amountTl      Float?
+  tryRate       Float?
+  safeId        Int?
+  safe          Safe?           @relation(fields: [safeId], references: [id])
+  transactionId Int?            @unique
+  transaction   Transaction?    @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+  description   String          @default("") @db.VarChar(1000)
+  /// Giderin yapildigi gun/an — raporlar bu alana gore sayar
+  date          DateTime
+  userId        Int?
+  user          User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userName      String          @default("")
+  deletedAt     DateTime?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  @@index([date])
+  @@index([categoryId])
 }

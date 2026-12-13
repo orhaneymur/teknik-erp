@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import { normalizeCompatibleList } from './compatibility.js';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { buildSku, categoryPrefix, maxSequenceForPrefix } from './sku.js';
+import { stokHareketiYaz, type StokHareketKaynagi } from '../lib/stokHareketi.js';
 
 export type ImportResult = {
   created: number;
@@ -11,7 +12,22 @@ export type ImportResult = {
   stockZeroed?: number;
   categoriesCreated?: number;
   brandModelsCreated?: number;
+  /** Bu yuklemede stogu degisen urunlerin ozeti (v1.24.0) */
+  stokDegisimi?: StokDegisimOzeti;
   errors: string[];
+};
+
+/**
+ * Excel yuklemesinin stok etkisi. Yanlis dosya yuklendiginde (eski tarihli
+ * Bakiye sutunu) hemen fark edilsin diye yukleme sonucunda gosterilir.
+ */
+export type StokDegisimOzeti = {
+  artanUrun: number;
+  artanAdet: number;
+  azalanUrun: number;
+  azalanAdet: number;
+  /** En buyuk dususler, buyukten kucuge (en fazla 20) */
+  enBuyukDusus: Array<{ sku: string; name: string; depo: string; once: number; sonra: number }>;
 };
 
 function asString(value: unknown): string {
@@ -470,15 +486,17 @@ async function getDepotIds(prisma: PrismaClient) {
   return { merkezId: merkez.id, cinIadeId: cinIade.id };
 }
 
+/** Stogu verilen adede YAZAR; onceki adedi dondurur (yoksa 0) */
 async function upsertStock(
   tx: Prisma.TransactionClient,
   productId: number,
   branchId: number,
   quantity: number
-) {
+): Promise<number> {
   const existing = await tx.productStock.findUnique({
     where: { productId_branchId: { productId, branchId } },
   });
+  const once = existing ? Number(existing.quantity) : 0;
   if (existing) {
     await tx.productStock.update({
       where: { productId_branchId: { productId, branchId } },
@@ -489,6 +507,7 @@ async function upsertStock(
       data: { productId, branchId, quantity },
     });
   }
+  return once;
 }
 
 /**
@@ -503,7 +522,7 @@ async function addToStock(
   productId: number,
   branchId: number,
   delta: number
-): Promise<number> {
+): Promise<{ once: number; sonra: number }> {
   const existing = await tx.productStock.findUnique({
     where: { productId_branchId: { productId, branchId } },
   });
@@ -519,7 +538,7 @@ async function addToStock(
       data: { productId, branchId, quantity: next },
     });
   }
-  return next;
+  return { once: current, sonra: next };
 }
 
 /**
@@ -1010,7 +1029,9 @@ export type ImportProgress = (asama: string, islenen: number, toplam: number) =>
 export async function importProductsExcel(
   prisma: PrismaClient,
   buffer: Buffer,
-  onProgress: ImportProgress = () => {}
+  onProgress: ImportProgress = () => {},
+  /** Stok izine yazilacak kisi ve dosya (v1.24.0) */
+  kaynak: StokHareketKaynagi = { userName: 'Excel' }
 ): Promise<ImportResult> {
   onProgress('dosya okunuyor', 0, 0);
   const rows = readRows<ProductExcelRow>(buffer);
@@ -1293,10 +1314,19 @@ export async function importProductsExcel(
   const BATCH_SIZE = 50;
   const TX_TIMEOUT_MS = 120_000;
 
+  /*
+   * Stok degisimleri once batch'e ozel listeye yazilir; batch islemi
+   * basariyla bitince genel listeye aktarilir. Geri alinan batch'in
+   * degisimleri ozete girmez.
+   */
+  type StokDegisimi = { sku: string; name: string; depo: string; once: number; sonra: number };
+  const stokDegisimleri: StokDegisimi[] = [];
+
   const importRow = async (
     tx: Prisma.TransactionClient,
     item: ParsedRow,
-    existingBySku: Map<string, number>
+    existingBySku: Map<string, number>,
+    degisimler: StokDegisimi[]
   ) => {
     const existingId = item.forcedExistingId ?? existingBySku.get(item.sku);
     let categoryId: number | null = null;
@@ -1404,10 +1434,21 @@ export async function importProductsExcel(
      */
     let merkezStok: number | null = null;
     if (item.hasGelenAdet) {
-      merkezStok = await addToStock(tx, product.id, merkezId, item.gelenAdet);
+      const { once, sonra } = await addToStock(tx, product.id, merkezId, item.gelenAdet);
+      merkezStok = sonra;
+      if (await stokHareketiYaz(tx, {
+        productId: product.id, branchId: merkezId, tur: 'EXCEL_GELEN', once, sonra, kaynak,
+      })) {
+        degisimler.push({ sku: item.sku, name: item.name, depo: 'MERKEZ', once, sonra });
+      }
     } else if (item.hasBakiyeColumn) {
-      await upsertStock(tx, product.id, merkezId, item.merkezQty);
+      const once = await upsertStock(tx, product.id, merkezId, item.merkezQty);
       merkezStok = item.merkezQty;
+      if (await stokHareketiYaz(tx, {
+        productId: product.id, branchId: merkezId, tur: 'EXCEL_BAKIYE', once, sonra: item.merkezQty, kaynak,
+      })) {
+        degisimler.push({ sku: item.sku, name: item.name, depo: 'MERKEZ', once, sonra: item.merkezQty });
+      }
     }
 
     /*
@@ -1428,7 +1469,12 @@ export async function importProductsExcel(
      */
     if (item.hasCinIadeColumn) {
       if (item.cinIadeQty > 0) {
-        await upsertStock(tx, product.id, cinIadeId, item.cinIadeQty);
+        const once = await upsertStock(tx, product.id, cinIadeId, item.cinIadeQty);
+        if (await stokHareketiYaz(tx, {
+          productId: product.id, branchId: cinIadeId, tur: 'EXCEL_CIN', once, sonra: item.cinIadeQty, kaynak,
+        })) {
+          degisimler.push({ sku: item.sku, name: item.name, depo: 'CIN_IADE', once, sonra: item.cinIadeQty });
+        }
         await katmanlariStogaEsitle(
           tx,
           product.id,
@@ -1437,6 +1483,16 @@ export async function importProductsExcel(
           item.costPrice
         );
       } else {
+        const eski = await tx.productStock.findUnique({
+          where: { productId_branchId: { productId: product.id, branchId: cinIadeId } },
+          select: { quantity: true },
+        });
+        const once = eski ? Number(eski.quantity) : 0;
+        if (await stokHareketiYaz(tx, {
+          productId: product.id, branchId: cinIadeId, tur: 'EXCEL_CIN', once, sonra: 0, kaynak,
+        })) {
+          degisimler.push({ sku: item.sku, name: item.name, depo: 'CIN_IADE', once, sonra: 0 });
+        }
         await tx.stockLot.deleteMany({
           where: { productId: product.id, branchId: cinIadeId },
         });
@@ -1450,6 +1506,8 @@ export async function importProductsExcel(
   };
 
   onProgress('kayitlar yaziliyor', 0, parsedRows.length);
+  let batchSayac = { created: 0, updated: 0 };
+  let batchDegisim: StokDegisimi[] = [];
   for (let offset = 0; offset < parsedRows.length; offset += BATCH_SIZE) {
     const batch = parsedRows.slice(offset, offset + BATCH_SIZE);
     onProgress('kayitlar yaziliyor', offset, parsedRows.length);
@@ -1464,18 +1522,25 @@ export async function importProductsExcel(
           });
           const existingBySku = new Map(existingProducts.map((p) => [p.sku, p.id]));
 
+          batchSayac = { created: 0, updated: 0 };
+          batchDegisim = [];
           for (const item of batch) {
-            const result = await importRow(tx, item, existingBySku);
-            if (result === 'updated') updated += 1;
-            else created += 1;
+            const result = await importRow(tx, item, existingBySku, batchDegisim);
+            if (result === 'updated') batchSayac.updated += 1;
+            else batchSayac.created += 1;
           }
         },
         { timeout: TX_TIMEOUT_MS }
       );
+      // Islem basarili: sayaclar ve stok degisimleri ancak simdi kesinlesir
+      created += batchSayac.created;
+      updated += batchSayac.updated;
+      stokDegisimleri.push(...batchDegisim);
     } catch {
       for (const item of batch) {
         try {
-          await prisma.$transaction(
+          const satirDegisim: StokDegisimi[] = [];
+          const satirSonuc = await prisma.$transaction(
             async (tx) => {
               const existing = await tx.product.findUnique({
                 where: { sku: item.sku },
@@ -1483,12 +1548,13 @@ export async function importProductsExcel(
               });
               const existingBySku = new Map<string, number>();
               if (existing) existingBySku.set(item.sku, existing.id);
-              const result = await importRow(tx, item, existingBySku);
-              if (result === 'updated') updated += 1;
-              else created += 1;
+              return importRow(tx, item, existingBySku, satirDegisim);
             },
             { timeout: TX_TIMEOUT_MS }
           );
+          if (satirSonuc === 'updated') updated += 1;
+          else created += 1;
+          stokDegisimleri.push(...satirDegisim);
         } catch (error) {
           skipped += 1;
           errors.push(
@@ -1533,8 +1599,36 @@ export async function importProductsExcel(
     stockZeroed,
     categoriesCreated: categoriesCreated.count,
     brandModelsCreated: brandModelsCreated.count + synced.brandModelsCreated,
+    stokDegisimi: stokDegisimOzeti(stokDegisimleri),
     errors,
   };
+}
+
+function stokDegisimOzeti(
+  degisimler: Array<{ sku: string; name: string; depo: string; once: number; sonra: number }>
+): StokDegisimOzeti {
+  const ozet: StokDegisimOzeti = {
+    artanUrun: 0,
+    artanAdet: 0,
+    azalanUrun: 0,
+    azalanAdet: 0,
+    enBuyukDusus: [],
+  };
+  for (const d of degisimler) {
+    const fark = d.sonra - d.once;
+    if (fark > 0) {
+      ozet.artanUrun += 1;
+      ozet.artanAdet += fark;
+    } else if (fark < 0) {
+      ozet.azalanUrun += 1;
+      ozet.azalanAdet += -fark;
+    }
+  }
+  ozet.enBuyukDusus = degisimler
+    .filter((d) => d.sonra < d.once)
+    .sort((a, b) => b.once - b.sonra - (a.once - a.sonra))
+    .slice(0, 20);
+  return ozet;
 }
 
 type InvoiceExcelRow = {

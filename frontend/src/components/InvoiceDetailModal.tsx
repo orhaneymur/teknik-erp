@@ -34,6 +34,9 @@ type InvoiceDetail = {
   invoiceNo: string;
   type: string;
   createdAt: string;
+  /** Fis duzenleme ekranindan ilk / son kaydedildigi an (v1.24.1) */
+  firstEditedAt?: string | null;
+  lastEditedAt?: string | null;
   paymentMethod: string;
   paymentType: string | null;
   processedBy: string | null;
@@ -147,6 +150,14 @@ export default function InvoiceDetailModal({ invoiceId, onClose, onEdit }: Invoi
                     {invoice.isPreOrder ? ' · Ön sipariş' : ''}
                   </p>
                   <p className="text-caption text-slate-300">{formatDate(invoice.createdAt)}</p>
+                  {invoice.firstEditedAt && (
+                    <p className="text-caption text-amber-200">
+                      İlk düzenleme: {formatDate(invoice.firstEditedAt)}
+                      {invoice.lastEditedAt && invoice.lastEditedAt !== invoice.firstEditedAt
+                        ? ` · Son düzenleme: ${formatDate(invoice.lastEditedAt)}`
+                        : ''}
+                    </p>
+                  )}
                 </>
               )}
             </div>

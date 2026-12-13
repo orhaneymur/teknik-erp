@@ -31,6 +31,7 @@ type Kaynak =
   | 'IPTAL'
   | 'DUZENLEME'
   | 'ACILIS'
+  | 'GIDER'
   | 'DIGER';
 
 type Transaction = {
