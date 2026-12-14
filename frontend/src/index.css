@@ -347,6 +347,10 @@
       letter-spacing: 0.03em;
     }
 
+    .print-pdf-doc .pdf-company-top {
+      margin: 0 0 10px;
+    }
+
     .print-pdf-doc .pdf-company-contact {
       margin: 2px 0 0;
       text-align: center;
@@ -644,6 +648,11 @@
       font-weight: 700;
       letter-spacing: 0.04em;
       word-break: break-word;
+    }
+
+    /* Logonun altindaki firma adi: ust bosluk yok, alttan biraz */
+    .receipt-slip-company-top {
+      margin: 0 0 4px;
     }
 
     .receipt-slip-company-contact {

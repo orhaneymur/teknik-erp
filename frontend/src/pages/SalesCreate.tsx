@@ -240,6 +240,8 @@ export default function SalesCreate({
    * tamamlaninca da degismez. Kaydedilmemis fiste bos (yazdirma ani kullanilir).
    */
   const [siparisAni, setSiparisAni] = useState<string | null>(null);
+  /** Fis duzenleme ekranindan son kaydedildigi an (v1.25.2); fiste basilir */
+  const [duzenlemeAni, setDuzenlemeAni] = useState<string | null>(null);
   /*
    * Sekme basligi secilen musterinin adini gosterir: "SF · ERSA TELEKOM".
    * Ayni anda bircok sekme acik calisildigi icin hangisinin hangi
@@ -467,6 +469,7 @@ export default function SalesCreate({
     setRemovedItemIds([]);
     setDisplayInvoiceNo('');
     setSiparisAni(null);
+    setDuzenlemeAni(null);
     setSavedNotice('');
     setPrintParty(null);
     setOncekiBakiye(null);
@@ -520,6 +523,7 @@ export default function SalesCreate({
             /** Fişteki TL karşılığı için — eski faturalarda boş olabilir */
             tryRate: number | null;
             createdAt: string;
+            lastEditedAt?: string | null;
             balanceBefore?: number;
             customer: { id: number; code: string; name: string; balance?: number };
             branch: { id: number };
@@ -587,6 +591,7 @@ export default function SalesCreate({
         setDueDate(data.dueDate ? data.dueDate.slice(0, 10) : '');
         setInvoiceDate(data.createdAt.slice(0, 10));
         setSiparisAni(data.createdAt);
+        setDuzenlemeAni(typeof data.lastEditedAt === 'string' ? data.lastEditedAt : null);
         setIsPreOrder(Boolean(data.isPreOrder));
         setRemovedItemIds([]);
         // Kayitli fis fis sirasinda acilir (kategori -> dogal ad)
@@ -989,6 +994,11 @@ export default function SalesCreate({
         if (typeof guncelleme.data?.data?.createdAt === 'string') {
           setSiparisAni(guncelleme.data.data.createdAt);
         }
+        setDuzenlemeAni(
+          typeof guncelleme.data?.data?.lastEditedAt === 'string'
+            ? guncelleme.data.data.lastEditedAt
+            : new Date().toISOString()
+        );
         setOncekiBakiye(typeof guncelleme.data?.data?.balanceBefore === 'number' ? guncelleme.data?.data?.balanceBefore : null);
         setSavedNotice(`Fatura güncellendi · ${displayInvoiceNo}`);
         notify('success', `Fatura güncellendi: ${displayInvoiceNo}`);
@@ -1197,13 +1207,10 @@ export default function SalesCreate({
         partyLines={receiptPartyLines}
         title={displayInvoiceNo || initData.nextInvoiceNo || 'Satış Fişi'}
         metaLines={[
-          [
-            siparisAni ? `Sipariş: ${formatDate(siparisAni)}` : invoiceDate,
-            processedBy ? `Satış: ${processedBy}` : '',
-          ]
-            .filter(Boolean)
-            .join(' · '),
-          `Basım: ${formatDate(new Date().toISOString())}`,
+          `Sip. Zamanı: ${siparisAni ? formatDate(siparisAni) : formatDate(new Date().toISOString())}`,
+          duzenlemeAni ? `Düzenleme: ${formatDate(duzenlemeAni)}` : '',
+          `Fiş Basım: ${formatDate(new Date().toISOString())}`,
+          processedBy ? `Satış: ${processedBy}` : '',
           [paymentMethod, paymentType, deliveryType, isPreOrder ? 'Ön Sipariş' : '']
             .filter(Boolean)
             .join(' · '),
@@ -1270,13 +1277,10 @@ export default function SalesCreate({
         partyLines={receiptPartyLines}
         title={displayInvoiceNo || initData.nextInvoiceNo || 'Satış Fişi'}
         metaLines={[
-          [
-            siparisAni ? `Sipariş: ${formatDate(siparisAni)}` : invoiceDate,
-            processedBy ? `Satış: ${processedBy}` : '',
-          ]
-            .filter(Boolean)
-            .join(' · '),
-          `Basım: ${formatDate(new Date().toISOString())}`,
+          `Sip. Zamanı: ${siparisAni ? formatDate(siparisAni) : formatDate(new Date().toISOString())}`,
+          duzenlemeAni ? `Düzenleme: ${formatDate(duzenlemeAni)}` : '',
+          `Fiş Basım: ${formatDate(new Date().toISOString())}`,
+          processedBy ? `Satış: ${processedBy}` : '',
           [paymentMethod, paymentType, deliveryType, isPreOrder ? 'Ön Sipariş' : '']
             .filter(Boolean)
             .join(' · '),

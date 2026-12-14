@@ -25,15 +25,11 @@ export function buildReceiptPartyLines(party: ReceiptParty | null | undefined): 
   if (party.contactPerson?.trim()) {
     lines.push(`Yetkili: ${party.contactPerson.trim()}`);
   }
-  if (party.phone?.trim()) {
-    lines.push(`Tel: ${party.phone.trim()}`);
-  }
-  if (party.taxNumber?.trim() || party.taxOffice?.trim()) {
-    const taxParts: string[] = [];
-    if (party.taxNumber?.trim()) taxParts.push(`VKN: ${party.taxNumber.trim()}`);
-    if (party.taxOffice?.trim()) taxParts.push(party.taxOffice.trim());
-    lines.push(taxParts.join(' · '));
-  }
+  /*
+   * TELEFON ve VKN BASILMAZ (Orhan, 14 Aralik 2026). Fis musterinin
+   * elinde dolasiyor; telefon ve vergi numarasi gereksiz yer kapliyordu.
+   * Alanlar ReceiptParty tipinde duruyor (musteri kartinda kullaniliyor).
+   */
   /*
    * ADRES BASILMAZ (11 Eylül 2026 kararı).
    *

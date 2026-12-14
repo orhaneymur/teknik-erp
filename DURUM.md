@@ -12,7 +12,7 @@ Kural: **her işlemden önce onay** — yazma, kurulum, push, SQL yok.
 
 ## 0. TAM ŞU AN NEREDE KALDIK
 
-> **14 Aralık 2026 (gece) — v1.25.1 canlıda.** Canlı ve prova **v1.25.1**.
+> **14 Aralık 2026 (gece) — v1.25.2 canlıda.** Canlı ve prova **v1.25.2**.
 > Canlıya Orhan aldı (elle yedek + `helm upgrade --set image.tag=v1.25.1`);
 > üç veritabanı göçü kurulumda uygulandı.
 >
@@ -24,6 +24,7 @@ Kural: **her işlemden önce onay** — yazma, kurulum, push, SQL yok.
 > | v1.24.1 | Fişin ilk / son düzenlenme anı (`Invoice.firstEditedAt/lastEditedAt`), fiş detayında görünür | Orhan (11 Aralık notu) |
 > | v1.25.0 | Giderler: `ExpenseCategory` + `Expense`; gider kasadan düşer, cariye yazılmaz (kasa raporunda "Gider"). Raporlarda Gider / Döviz çıkışı / Net kâr, giderin tarihine göre. "Döviz Çıkışı" kalemi net kârdan düşülmez | Orhan (11 Aralık notu + 14 Aralık kararları) |
 > | v1.25.0 | Ödeme düzenlemede "Eklenecek tutar" (5+3=8), fiş yeniden basılır; satış fişinde sipariş ve basım zamanı | Orhan (11 Aralık notu) |
+> | v1.25.2 | Fiş: müşteri telefonu ve VKN basılmaz; firma adı logonun altında (alttan kaldırıldı); "Sip. Zamanı / Düzenleme / Fiş Basım" satırları | Orhan (14 Aralık) |
 > | v1.25.1 | Giderler dört sayfaya ayrıldı: Gider Ekle, Gider Listesi, Gider Raporu (Raporlar menüsünde de), Gider Kalemleri; dönem her zaman "Gösterilen dönem" şeridinde yazılı | Orhan ("sayfa yapısı çok karmaşık") |
 >
 > **Veri aktarımı (canlıda Orhan çalıştırdı):** eski "gider carisi"ne
@@ -32,6 +33,9 @@ Kural: **her işlemden önce onay** — yazma, kurulum, push, SQL yok.
 > dolar diye girilmiş bir kayıt düzeltildi. Üreten betik ve ayrıntılar
 > `docs/yol-haritasi-dahili.md`'de (müşteri verisi içerdiği için depoda yok).
 > Yedek tablolar: `gider_yedek_*_20261214`.
+>
+> **Sorun çıkarsa:** `docs/acil-mudahale-dahili.md` (depoda yok, Orhan'da) —
+> belirti → çözüm, sürüm geri alma, yedek tablolarla veri geri alma.
 >
 > **Açık (Orhan'ın 11 Aralık listesinden):** yok — 7 maddenin tamamı
 > v1.22.42–v1.25.1 arasında yapıldı. **Ertelenenler:** eksi stok sayım

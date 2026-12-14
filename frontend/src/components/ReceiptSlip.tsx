@@ -59,6 +59,8 @@ export function ReceiptSlip({
           <span className="receipt-slip-logo-placeholder">LOGO</span>
         )}
       </div>
+      {/* Firma adi logonun hemen altinda (Orhan, 14 Aralik 2026) */}
+      <p className="receipt-slip-company receipt-slip-company-top">{tenant.companyName}</p>
 
       {partyLines.length > 0 && (
         <div className="receipt-slip-party">
@@ -87,7 +89,6 @@ export function ReceiptSlip({
       {children}
 
       <div className="receipt-slip-divider" />
-      <p className="receipt-slip-company">{tenant.companyName}</p>
       {tenant.companyContact && (
         <p className="receipt-slip-company-contact">{tenant.companyContact}</p>
       )}
@@ -200,6 +201,7 @@ export function ReceiptPdf({
           <span className="pdf-logo-placeholder">LOGO</span>
         )}
       </div>
+      <p className="pdf-company pdf-company-top">{tenant.companyName}</p>
 
       <h1>{title}</h1>
 
@@ -227,7 +229,6 @@ export function ReceiptPdf({
 
       {children}
 
-      <p className="pdf-company">{tenant.companyName}</p>
       {tenant.companyContact && (
         <p className="pdf-company-contact">{tenant.companyContact}</p>
       )}
